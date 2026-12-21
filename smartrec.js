@@ -1,7 +1,7 @@
 /*!
  * SmartRec — умные рекомендации для Lampa
  * Фильмы · Сериалы · Аниме · Умный поиск · «Похожее» в карточке
- * Версия 1.1.0
+ * Версия 1.2.0
  *
  * Источник данных: TMDB (через встроенный в Lampa прокси/ключ).
  * Сигналы вкуса: «Нравится», «Смотрю», «Просмотрено», «Закладки», «Позже»,
@@ -14,7 +14,7 @@
     window.__smartrec_loaded = true;
 
     var P = 'smartrec';
-    var VERSION = '1.1.0';
+    var VERSION = '1.2.0';
     var FALLBACK_KEY = '4ef0d7355d9ffb5151e987764708ce96';
     var CACHE_TTL = 30 * 60 * 1000;
     var PAGE = 20;
@@ -807,13 +807,122 @@
     function siteLinks(movie, type) {
         var l = linksMap()[type + '_' + movie.id] || {};
         var out = [];
-        if (l.a) out.push({ title: 'Открыть на AniLibria', url: alSite() + '/anime/' + l.a });
-        if (l.j) out.push({ title: 'Открыть на Jut.su', url: JUT_HOST + '/' + l.j + '/' });
-        if (!l.a && isAnime(movie)) {
-            var q = movie.original_name || movie.original_title || titleOf(movie);
-            out.push({ title: 'Найти на AniLibria', subtitle: q, url: alSite() + '/catalog?search=' + encodeURIComponent(q) });
-        }
+        var anime = l.a || isAnime(movie);
+        var q = movie.original_name || movie.original_title || titleOf(movie);
+        if (l.a) out.push({ title: 'Смотреть на AniLibria', subtitle: 'В плеере Lampa', run: function (ctrl) { alOpen(l.a, movie, ctrl); } });
+        if (anime) out.push({ title: l.a ? 'Другие сезоны на AniLibria' : 'Смотреть на AniLibria', subtitle: l.a ? 'Поиск по названию' : 'В плеере Lampa', run: function (ctrl) { alFind(movie, type, ctrl); } });
+        if (l.a) out.push({ title: 'Открыть сайт AniLibria', subtitle: 'Нужен браузер', url: alSite() + '/anime/' + l.a });
+        else if (anime) out.push({ title: 'Открыть сайт AniLibria', subtitle: 'Нужен браузер', url: alSite() + '/catalog?search=' + encodeURIComponent(q) });
+        if (l.j) out.push({ title: 'Открыть на Jut.su', subtitle: 'Нужен браузер', url: JUT_HOST + '/' + l.j + '/' });
         return out;
+    }
+
+    // --- Просмотр AniLibria в плеере Lampa (без браузера) ---
+
+    // Мимо общего кэша: ссылки на видео могут устаревать, а ошибки нужно показывать
+    function alFetch(path, ok) {
+        var screen = Lampa.Activity.active();
+        var fresh = function () { return Lampa.Activity.active() === screen; };
+        rawRequest(alBase() + '/' + path, function (json) {
+            if (typeof json === 'string') { try { json = JSON.parse(json); } catch (e) { json = null; } }
+            if (fresh()) ok(json);
+        }, function () { if (fresh()) noty('AniLibria не отвечает, попробуйте позже'); });
+    }
+
+    function alNorm(s) { return decodeHtml(s).toLowerCase().replace(/ё/g, 'е').replace(/[^a-zа-я0-9]+/g, ''); }
+
+    // AniLibria знает ромадзи и своё русское название, а в карточке обычно японское:
+    // берём недостающие варианты из альтернативных названий TMDB
+    function alNames(movie, type, ok) {
+        tmdb(type + '/' + movie.id + '/alternative_titles', {}, function (json) {
+            var alt = (json && (json.results || json.titles)) || [];
+            var pick = function (country, re) {
+                return alt.filter(function (x) { return x.iso_3166_1 === country && re.test(x.title || ''); })
+                    .map(function (x) { return x.title; })
+                    .sort(function (x, y) { return x.length - y.length; }).slice(0, 2);
+            };
+            var seen = {};
+            ok([titleOf(movie), movie.original_name || movie.original_title]
+                .concat(pick('JP', /^[\x20-\x7e]+$/), pick('RU', /[а-яё]/i))
+                .filter(function (x) { var n = alNorm(x); if (n.length < 2 || seen[n]) return false; return (seen[n] = true); }));
+        });
+    }
+
+    function alFind(movie, type, ctrl) {
+        var screen = Lampa.Activity.active();
+        alNames(movie, type, function (names) {
+            if (Lampa.Activity.active() !== screen) return;
+            if (!names.length) return noty('На AniLibria не найдено');
+            var left = names.length, byId = {}, failed = 0;
+            names.forEach(function (name) {
+                rawRequest(alBase() + '/app/search/releases?query=' + encodeURIComponent(name), function (json) {
+                    (Array.isArray(json) ? json : ((json && json.data) || [])).map(alItem).filter(Boolean).forEach(function (r) { byId[r.key] = r; });
+                    done();
+                }, function () { failed++; done(); });
+            });
+            function done() {
+                if (--left || Lampa.Activity.active() !== screen) return;
+                if (failed === names.length) return noty('AniLibria не отвечает, попробуйте позже');
+                var keys = names.map(alNorm);
+                // Поиск AniLibria нечёткий — оставляем только совпавшие по названию
+                var found = values(byId).filter(function (r) {
+                    var t = [alNorm(r.ru), alNorm(r.en)];
+                    return keys.some(function (k) { return t.some(function (x) { return x === k || (k.length > 3 && x.indexOf(k) === 0); }); });
+                });
+                if (!found.length) return noty('На AniLibria не найдено');
+                found.sort(function (a, b) { return a.year - b.year; });
+                Lampa.Select.show({
+                    title: 'AniLibria',
+                    items: found.map(function (r) {
+                        return { title: r.ru || r.en, subtitle: [r.year || '', r.movie ? 'Фильм' : '', r.en].filter(Boolean).join(' · '), id: r.key.slice(3) };
+                    }),
+                    onBack: function () { Lampa.Controller.toggle(ctrl); },
+                    onSelect: function (a) { Lampa.Controller.toggle(ctrl); alOpen(a.id, movie, ctrl); }
+                });
+            }
+        });
+    }
+
+    function alOpen(id, movie, ctrl) {
+        alFetch('anime/releases/' + encodeURIComponent(id), function (rel) {
+            var list = alPlaylist(rel, movie);
+            if (!list.length) return noty('На AniLibria нет серий для просмотра');
+            if (list.length === 1) return alPlay(list, 0, ctrl);
+            var last = 0;
+            list.forEach(function (e, i) { if (e.timeline && e.timeline.percent) last = e.timeline.percent > 90 ? Math.min(i + 1, list.length - 1) : i; });
+            Lampa.Select.show({
+                title: (rel.name && rel.name.main) || 'AniLibria',
+                items: list.map(function (e, i) {
+                    var p = e.timeline && Math.round(e.timeline.percent);
+                    return { title: e.title, subtitle: p ? 'Просмотрено ' + p + '%' : '', index: i, selected: i === last };
+                }),
+                onBack: function () { Lampa.Controller.toggle(ctrl); },
+                onSelect: function (a) { alPlay(list, a.index, ctrl); }
+            });
+        });
+    }
+
+    function alPlaylist(rel, movie) {
+        var want = parseInt(Lampa.Storage.field ? Lampa.Storage.field('video_quality_default') : 0, 10) || 1080;
+        return ((rel && rel.episodes) || []).slice().sort(function (a, b) { return a.ordinal - b.ordinal; }).map(function (e) {
+            var quality = {}, url = '', any = '';
+            [1080, 720, 480].forEach(function (h) {
+                var u = e['hls_' + h];
+                if (!u) return;
+                quality[h + 'p'] = u;
+                any = u;
+                if (!url && h <= want) url = u;
+            });
+            var item = { title: e.ordinal + ' серия' + (e.name ? ' — ' + e.name : ''), url: url || any, quality: quality, card: movie };
+            if (Lampa.Timeline && Lampa.Utils && Lampa.Utils.hash) item.timeline = Lampa.Timeline.view(Lampa.Utils.hash(P + '_al_' + rel.id + '_' + e.ordinal));
+            return item;
+        }).filter(function (e) { return e.url; });
+    }
+
+    function alPlay(list, index, ctrl) {
+        Lampa.Player.play(list[index]);
+        Lampa.Player.playlist(list);
+        Lampa.Player.callback(function () { Lampa.Controller.toggle(ctrl); });
     }
 
     function openUrl(url) {
@@ -836,10 +945,11 @@
         var ctrl = currentController();
         if (items.length === 1) return openUrl(items[0].url);
         Lampa.Select.show({
-            title: 'Смотреть на сайте',
+            title: 'AniLibria и Jut.su',
             items: items,
             onBack: function () { Lampa.Controller.toggle(ctrl); },
             onSelect: function (a) {
+                if (a.run) { Lampa.Controller.toggle(ctrl); return a.run(ctrl); }
                 openUrl(a.url);
                 setTimeout(function () { Lampa.Controller.toggle(ctrl); }, 10);
             }
@@ -1445,7 +1555,7 @@
 
                 var site = flag('site_button', true) ? siteLinks(movie, type) : [];
                 if (site.length) {
-                    var sbtn = $('<div class="full-start__button selector ' + P + '-btn ' + P + '-site">' + ICON_LINK + '<span>На сайте</span></div>');
+                    var sbtn = $('<div class="full-start__button selector ' + P + '-btn ' + P + '-site">' + ICON_LINK + '<span>' + (site[0].run ? 'AniLibria' : 'На сайте') + '</span></div>');
                     sbtn.on('hover:enter', function () { siteMenu(siteLinks(movie, type)); });
                     box.append(sbtn);
                 }
@@ -1506,7 +1616,7 @@
 
         trig('menu', true, 'Пункты в меню', '«Рекомендации» и «Умный поиск» в боковом меню (нужен перезапуск)');
         trig('full_button', true, 'Кнопка «Похожее» в карточке', 'Умный подбор похожих тайтлов и «не рекомендовать»');
-        trig('site_button', true, 'Кнопка «На сайте» в карточке аниме', 'Открыть страницу тайтла на AniLibria / Jut.su в браузере');
+        trig('site_button', true, 'Кнопка «AniLibria / На сайте» в карточке аниме', 'Серии AniLibria в плеере Lampa, страница Jut.su в браузере');
         trig('hide_watched', true, 'Скрывать уже известное', 'Не показывать то, что есть в истории, закладках и просмотренном');
         trig('anime', true, 'Разделы аниме', 'Отдельные подборки аниме и новинок сезона');
         sel('anime_source', { all: 'AniLibria + Jut.su', anilibria: 'AniLibria', jutsu: 'Jut.su', tmdb: 'TMDB' }, 'all', 'Источник аниме', 'Откуда брать аниме для подборок');
@@ -1519,7 +1629,7 @@
         Lampa.SettingsApi.addParam({
             component: P,
             param: { name: P + '_al_site', type: 'input', values: '', placeholder: AL_SITE_DEFAULT, 'default': AL_SITE_DEFAULT },
-            field: { name: 'Сайт AniLibria', description: 'Зеркало для кнопки «На сайте» (по умолчанию ' + AL_SITE_DEFAULT + ')' },
+            field: { name: 'Сайт AniLibria', description: 'Зеркало для открытия сайта в браузере (по умолчанию ' + AL_SITE_DEFAULT + ')' },
             onChange: function () { }
         });
         Lampa.SettingsApi.addParam({
