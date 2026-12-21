@@ -1,0 +1,1585 @@
+/*!
+ * SmartRec — умные рекомендации для Lampa
+ * Фильмы · Сериалы · Аниме · Умный поиск · «Похожее» в карточке
+ * Версия 1.1.0
+ *
+ * Источник данных: TMDB (через встроенный в Lampa прокси/ключ).
+ * Сигналы вкуса: «Нравится», «Смотрю», «Просмотрено», «Закладки», «Позже»,
+ * «История», «Брошено» (отрицательный сигнал) + собственный лог открытых карточек.
+ */
+(function () {
+    'use strict';
+
+    if (window.__smartrec_loaded) return;
+    window.__smartrec_loaded = true;
+
+    var P = 'smartrec';
+    var VERSION = '1.1.0';
+    var FALLBACK_KEY = '4ef0d7355d9ffb5151e987764708ce96';
+    var CACHE_TTL = 30 * 60 * 1000;
+    var PAGE = 20;
+
+    var ICON = '<svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M12 2.5l2.9 6.1 6.6.8-4.9 4.6 1.3 6.6L12 17.3l-5.9 3.3 1.3-6.6-4.9-4.6 6.6-.8L12 2.5z" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>';
+    var ICON_LINK = '<svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M14 4h6v6M20 4l-9 9" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
+    var ICON_SEARCH = '<svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><circle cx="10.5" cy="10.5" r="6.5" stroke="currentColor" stroke-width="2"/><path d="M15.5 15.5L21 21" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M8 10.5h5M10.5 8v5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
+
+    // ------------------------------------------------------------------
+    // Справочники
+    // ------------------------------------------------------------------
+
+    var GENRES = [
+        { id: 28, title: 'Боевик' }, { id: 12, title: 'Приключения' }, { id: 16, title: 'Анимация' },
+        { id: 35, title: 'Комедия' }, { id: 80, title: 'Криминал' }, { id: 99, title: 'Документальный' },
+        { id: 18, title: 'Драма' }, { id: 10751, title: 'Семейный' }, { id: 14, title: 'Фэнтези' },
+        { id: 36, title: 'История' }, { id: 27, title: 'Ужасы' }, { id: 10402, title: 'Музыка' },
+        { id: 9648, title: 'Детектив / мистика' }, { id: 10749, title: 'Мелодрама' }, { id: 878, title: 'Фантастика' },
+        { id: 53, title: 'Триллер' }, { id: 10752, title: 'Военный' }, { id: 37, title: 'Вестерн' }
+    ];
+
+    // Жанры сериалов TMDB отличаются от жанров фильмов — приводим к общему пространству
+    var TV2C = { 10759: [28, 12], 10765: [878, 14], 10768: [10752], 10762: [10751] };
+    var C2TV = { 28: 10759, 12: 10759, 878: 10765, 14: 10765, 10752: 10768 };
+    var TV_GENRES = [10759, 16, 35, 80, 99, 18, 10751, 10762, 9648, 10763, 10764, 10765, 10766, 10767, 10768, 37];
+
+    var FAV_WEIGHTS = { like: 3, look: 2.5, viewed: 2, book: 1.5, continued: 1.2, history: 1, wath: 1, scheduled: 1 };
+
+    var KINDS = [
+        { id: 'movie', title: 'Фильмы' },
+        { id: 'tv', title: 'Сериалы' },
+        { id: 'anime', title: 'Аниме-сериалы' },
+        { id: 'anime_movie', title: 'Аниме-фильмы' },
+        { id: 'cartoon', title: 'Мультфильмы' }
+    ];
+
+    var PERIODS = [
+        { id: 'any', title: 'Любые' },
+        { id: 'new', title: 'Новинки (за год)' },
+        { id: '2020', title: '2020-е', from: '2020-01-01', to: '2029-12-31' },
+        { id: '2010', title: '2010-е', from: '2010-01-01', to: '2019-12-31' },
+        { id: '2000', title: '2000-е', from: '2000-01-01', to: '2009-12-31' },
+        { id: '1990', title: '90-е', from: '1990-01-01', to: '1999-12-31' },
+        { id: '1980', title: '80-е', from: '1980-01-01', to: '1989-12-31' },
+        { id: 'old', title: 'Классика (до 1980)', to: '1979-12-31' }
+    ];
+
+    var RATINGS = [
+        { id: 0, title: 'Любой' }, { id: 6, title: 'от 6' }, { id: 7, title: 'от 7' },
+        { id: 7.5, title: 'от 7.5' }, { id: 8, title: 'от 8' }
+    ];
+
+    var SORTS = [
+        { id: 'popularity', title: 'Популярные' },
+        { id: 'rating', title: 'Высокий рейтинг' },
+        { id: 'new', title: 'Сначала новые' },
+        { id: 'votes', title: 'Самые обсуждаемые' },
+        { id: 'random', title: 'Мне повезёт (случайно)' }
+    ];
+
+    var MOODS = [
+        { title: 'Посмеяться', path: 'discover/movie', params: { with_genres: '35', 'vote_average.gte': 6.5, 'vote_count.gte': 300, sort_by: 'popularity.desc' } },
+        { title: 'Пощекотать нервы', path: 'discover/movie', params: { with_genres: '27|53', 'vote_average.gte': 6.3, 'vote_count.gte': 300, sort_by: 'popularity.desc' } },
+        { title: 'Мозголомы', path: 'discover/movie', params: { with_genres: '9648|878', 'vote_average.gte': 7.3, 'vote_count.gte': 1500, sort_by: 'vote_average.desc' } },
+        { title: 'Романтика на вечер', path: 'discover/movie', params: { with_genres: '10749', 'vote_average.gte': 6.6, 'vote_count.gte': 300, sort_by: 'popularity.desc' } },
+        { title: 'Эпичная фантастика', path: 'discover/movie', params: { with_genres: '878,12', 'vote_count.gte': 1000, sort_by: 'popularity.desc' } },
+        { title: 'Для всей семьи', path: 'discover/movie', params: { with_genres: '10751', 'vote_average.gte': 6.5, 'vote_count.gte': 300, sort_by: 'popularity.desc' } },
+        { title: 'Свежие хиты кино', path: 'discover/movie', dynamic: 'fresh', params: { 'vote_count.gte': 50, sort_by: 'popularity.desc' } },
+        { title: 'Недооценённое кино', path: 'discover/movie', params: { 'vote_average.gte': 7.3, 'vote_count.gte': 150, 'vote_count.lte': 1500, sort_by: 'vote_average.desc' } },
+        { title: 'Классика кино', path: 'discover/movie', params: { 'primary_release_date.lte': '1990-12-31', 'vote_count.gte': 1500, sort_by: 'vote_average.desc' } },
+        { title: 'Криминальные сериалы', path: 'discover/tv', params: { with_genres: '80', 'vote_average.gte': 7.5, 'vote_count.gte': 200, sort_by: 'popularity.desc' } },
+        { title: 'Фэнтези и фантастика (сериалы)', path: 'discover/tv', params: { with_genres: '10765', 'vote_average.gte': 7.4, 'vote_count.gte': 200, sort_by: 'popularity.desc' } },
+        { title: 'Комедийные сериалы', path: 'discover/tv', params: { with_genres: '35', 'vote_average.gte': 7.3, 'vote_count.gte': 200, sort_by: 'popularity.desc' } },
+        { title: 'Аниме-шедевры', path: 'discover/tv', params: { with_genres: '16', with_original_language: 'ja', 'vote_count.gte': 300, sort_by: 'vote_average.desc' } },
+        { title: 'Аниме-экшен', path: 'discover/tv', params: { with_genres: '16,10759', with_original_language: 'ja', 'vote_count.gte': 100, sort_by: 'popularity.desc' } },
+        { title: 'Аниме: фэнтези и исекай', path: 'discover/tv', params: { with_genres: '16,10765', with_original_language: 'ja', 'vote_count.gte': 80, sort_by: 'popularity.desc' } },
+        { title: 'Аниме: комедия и повседневность', path: 'discover/tv', params: { with_genres: '16,35', with_original_language: 'ja', 'vote_count.gte': 80, sort_by: 'popularity.desc' } },
+        { title: 'Аниме-фильмы', path: 'discover/movie', params: { with_genres: '16', with_original_language: 'ja', 'vote_count.gte': 200, sort_by: 'vote_average.desc' } }
+    ];
+
+    // ------------------------------------------------------------------
+    // Утилиты
+    // ------------------------------------------------------------------
+
+    function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
+    function extend(a) { for (var i = 1; i < arguments.length; i++) { var o = arguments[i] || {}; for (var k in o) if (o.hasOwnProperty(k)) a[k] = o[k]; } return a; }
+    function values(o) { var r = []; for (var k in o) if (o.hasOwnProperty(k)) r.push(o[k]); return r; }
+    function isoDate(offsetDays) { return new Date(Date.now() + (offsetDays || 0) * 864e5).toISOString().slice(0, 10); }
+    function labelOf(list, id) { for (var i = 0; i < list.length; i++) if (list[i].id === id) return list[i].title; return ''; }
+    function genreName(id) { return labelOf(GENRES, id) || String(id); }
+
+    function sget(name, def) {
+        var v = Lampa.Storage.get(P + '_' + name, def);
+        return (v === undefined || v === null || v === '') ? def : v;
+    }
+    function sset(name, v) { Lampa.Storage.set(P + '_' + name, v); }
+    function flag(name, def) { var v = sget(name, def); return v === true || v === 'true'; }
+    function numSet(name, def) { var v = parseFloat(sget(name, def)); return isNaN(v) ? def : v; }
+    function arrSet(name) { var v = sget(name, []); return Array.isArray(v) ? v : []; }
+
+    function noty(text) { try { Lampa.Noty.show(text); } catch (e) { } }
+
+    function lang() {
+        var l = 'ru';
+        try { l = Lampa.Storage.get('language', 'ru') || 'ru'; } catch (e) { }
+        return l;
+    }
+
+    // ------------------------------------------------------------------
+    // Сеть
+    // ------------------------------------------------------------------
+
+    var cache = {};
+
+    function tmdbUrl(path, params) {
+        var p = extend({}, params || {});
+        p.api_key = (Lampa.TMDB && Lampa.TMDB.key) ? Lampa.TMDB.key() : FALLBACK_KEY;
+        if (!p.language) p.language = lang();
+        var q = [];
+        for (var k in p) {
+            if (p.hasOwnProperty(k) && p[k] !== undefined && p[k] !== null && p[k] !== '') q.push(k + '=' + encodeURIComponent(p[k]));
+        }
+        var u = path + '?' + q.join('&');
+        if (Lampa.TMDB && Lampa.TMDB.api) return Lampa.TMDB.api(u);
+        return 'https://api.themoviedb.org/3/' + u;
+    }
+
+    function rawRequest(url, ok, fail) {
+        if (Lampa.Reguest) {
+            var net = new Lampa.Reguest();
+            if (net.timeout) net.timeout(15000);
+            net.silent(url, ok, fail);
+            return;
+        }
+        var x = new XMLHttpRequest();
+        x.open('GET', url, true);
+        x.timeout = 15000;
+        x.onload = function () { try { ok(JSON.parse(x.responseText)); } catch (e) { fail(); } };
+        x.onerror = x.ontimeout = function () { fail(); };
+        x.send();
+    }
+
+    // Всегда вызывает ok (при ошибке — с пустым ответом), это упрощает агрегацию
+    function tmdb(path, params, ok) {
+        getJson(tmdbUrl(path, params), ok);
+    }
+
+    function getJson(url, ok) {
+        if (cache[url]) {
+            var hit = cache[url];
+            setTimeout(function () { ok(hit); }, 0);
+            return;
+        }
+        rawRequest(url, function (json) {
+            if (typeof json === 'string') { try { json = JSON.parse(json); } catch (e) { json = null; } }
+            json = json || { results: [] };
+            cache[url] = json;
+            ok(json);
+        }, function () { ok({ results: [] }); });
+    }
+
+    // Выполнение задач с ограничением параллельности
+    function runAll(tasks, limit, done) {
+        var res = new Array(tasks.length), next = 0, active = 0, finished = 0;
+        if (!tasks.length) return done(res);
+        function launch() {
+            while (active < limit && next < tasks.length) {
+                (function (i) {
+                    var called = false;
+                    active++;
+                    tasks[i](function (r) {
+                        if (called) return;
+                        called = true;
+                        res[i] = r;
+                        active--;
+                        finished++;
+                        if (finished === tasks.length) done(res);
+                        else launch();
+                    });
+                })(next++);
+            }
+        }
+        launch();
+    }
+
+    // ------------------------------------------------------------------
+    // Модель карточки
+    // ------------------------------------------------------------------
+
+    function mediaType(c) {
+        if (c.media_type === 'tv' || c.media_type === 'movie') return c.media_type;
+        if (c.method === 'tv' || c.method === 'movie') return c.method;
+        return (c.name || c.original_name || c.first_air_date || c.number_of_seasons) ? 'tv' : 'movie';
+    }
+    function keyOf(c) { return mediaType(c) + '_' + c.id; }
+    function titleOf(c) { return c.title || c.name || c.original_title || c.original_name || ''; }
+    function genreIds(c) {
+        if (c.genre_ids && c.genre_ids.length) return c.genre_ids.slice();
+        if (c.genres && c.genres.length) return c.genres.map(function (g) { return typeof g === 'object' ? g.id : g; });
+        return [];
+    }
+    function canon(ids) {
+        var out = [];
+        ids.forEach(function (id) {
+            (TV2C[id] || [id]).forEach(function (x) { if (out.indexOf(x) < 0) out.push(x); });
+        });
+        return out;
+    }
+    function toTv(id) {
+        var t = C2TV[id] || id;
+        return TV_GENRES.indexOf(t) >= 0 ? t : null;
+    }
+    function isAnime(c) {
+        var g = genreIds(c);
+        var jp = c.original_language === 'ja' || (c.origin_country || []).indexOf('JP') >= 0;
+        return g.indexOf(16) >= 0 && jp;
+    }
+    function kindOf(c) { return isAnime(c) ? 'anime' : mediaType(c); }
+    function decorate(c) { c.source = 'tmdb'; return c; }
+
+    // ------------------------------------------------------------------
+    // Лог просмотров карточек и чёрный список
+    // ------------------------------------------------------------------
+
+    function getLog() { return arrSet('log'); }
+    function getBlock() { return arrSet('block'); }
+
+    function logView(movie, type) {
+        if (!movie || !movie.id) return;
+        var k = type + '_' + movie.id;
+        var log = getLog().filter(function (l) { return (l.type + '_' + l.id) !== k; });
+        log.unshift({
+            id: movie.id, type: type, title: titleOf(movie), g: genreIds(movie),
+            l: movie.original_language || '', c: movie.origin_country || [], p: movie.poster_path || '', t: Date.now()
+        });
+        if (log.length > 150) log.length = 150;
+        sset('log', log);
+    }
+
+    function logToCard(l) {
+        var c = { id: l.id, poster_path: l.p, genre_ids: l.g || [], original_language: l.l, origin_country: l.c || [], media_type: l.type };
+        if (l.type === 'tv') c.name = l.title; else c.title = l.title;
+        return c;
+    }
+
+    function isBlocked(type, id) {
+        var k = type + '_' + id;
+        return getBlock().some(function (b) { return b.k === k; });
+    }
+
+    function toggleBlock(movie, type) {
+        var k = type + '_' + movie.id;
+        var list = getBlock();
+        var was = list.some(function (b) { return b.k === k; });
+        if (was) list = list.filter(function (b) { return b.k !== k; });
+        else list.unshift({ k: k, g: canon(genreIds(movie)), t: titleOf(movie) });
+        if (list.length > 300) list.length = 300;
+        sset('block', list);
+        resetCache();
+        return !was;
+    }
+
+    // ------------------------------------------------------------------
+    // Профиль вкуса
+    // ------------------------------------------------------------------
+
+    function favList(type) {
+        try {
+            var l = Lampa.Favorite.get({ type: type });
+            return Array.isArray(l) ? l : [];
+        } catch (e) { return []; }
+    }
+
+    function validCard(card) {
+        if (!card || !card.id || isNaN(parseInt(card.id, 10))) return false;
+        if (card.source && card.source !== 'tmdb' && card.source !== 'cub') return false;
+        return true;
+    }
+
+    function collectSignals() {
+        var items = {}, order = [];
+
+        function touch(card, w, pos) {
+            if (!validCard(card)) return;
+            var k = keyOf(card);
+            var it = items[k];
+            if (!it) { it = items[k] = { key: k, card: card, w: 0, pos: pos }; order.push(it); }
+            it.w += w;
+            if (pos < it.pos) it.pos = pos;
+            if (!genreIds(it.card).length && genreIds(card).length) it.card = card;
+        }
+
+        var all = {};
+        Object.keys(FAV_WEIGHTS).forEach(function (t) {
+            favList(t).forEach(function (c, i) {
+                touch(c, FAV_WEIGHTS[t], i);
+                if (validCard(c)) all[keyOf(c)] = 1;
+            });
+        });
+        getLog().forEach(function (l, i) { touch(logToCard(l), 0.6, i); });
+
+        var thrown = {};
+        favList('thrown').forEach(function (c) { if (validCard(c)) thrown[keyOf(c)] = c; });
+
+        var list = order.filter(function (it) { return !thrown[it.key]; });
+        list.forEach(function (it) { it.ew = it.w / (1 + it.pos * 0.04); });
+
+        var exclude = {};
+        if (flag('hide_watched', true)) extend(exclude, all);
+        Object.keys(thrown).forEach(function (k) { exclude[k] = 1; });
+        getBlock().forEach(function (b) { exclude[b.k] = 1; });
+
+        return { items: list, thrown: values(thrown), exclude: exclude };
+    }
+
+    function buildProfile(sig) {
+        var g = {}, langs = {}, kinds = { movie: 0, tv: 0, anime: 0 }, total = 0, k;
+
+        sig.items.forEach(function (it) {
+            var ids = canon(genreIds(it.card));
+            var share = it.ew / Math.sqrt(ids.length || 1);
+            ids.forEach(function (id) { g[id] = (g[id] || 0) + share; });
+            var l = it.card.original_language;
+            if (l) langs[l] = (langs[l] || 0) + it.ew;
+            kinds[kindOf(it.card)] += it.ew;
+            total += it.ew;
+        });
+
+        sig.thrown.forEach(function (c) { canon(genreIds(c)).forEach(function (id) { g[id] = (g[id] || 0) - 0.7; }); });
+        getBlock().forEach(function (b) { (b.g || []).forEach(function (id) { g[id] = (g[id] || 0) - 0.3; }); });
+
+        var max = 0;
+        for (k in g) if (g[k] > max) max = g[k];
+        if (max > 0) for (k in g) g[k] = g[k] / max;
+
+        var lmax = 0;
+        for (k in langs) if (langs[k] > lmax) lmax = langs[k];
+        if (lmax > 0) for (k in langs) langs[k] = langs[k] / lmax;
+
+        var top = Object.keys(g).filter(function (id) { return g[id] > 0.15; })
+            .sort(function (a, b) { return g[b] - g[a]; }).map(Number);
+
+        return { genres: g, langs: langs, kinds: kinds, total: total, top: top, empty: total === 0 };
+    }
+
+    function affinity(card, profile) {
+        if (profile.empty) return 0;
+        var ids = canon(genreIds(card));
+        if (!ids.length) return 0;
+        var s = 0;
+        ids.forEach(function (id) { s += (profile.genres[id] || 0); });
+        var a = s / Math.sqrt(ids.length);
+        var l = card.original_language;
+        if (l && profile.langs[l]) a += 0.25 * profile.langs[l];
+        return clamp(a, -1, 1.5);
+    }
+
+    // Байесовская оценка рейтинга: мало голосов — тянем к среднему
+    function quality(c) {
+        var va = +c.vote_average || 0, vc = +c.vote_count || 0;
+        var m = 150, prior = 6.4;
+        var b = (vc / (vc + m)) * va + (m / (vc + m)) * prior;
+        return clamp((b - 6) / 2.5, -1, 1);
+    }
+
+    function passes(c, excl) {
+        if (!c || !c.id || c.adult) return false;
+        if (c.media_type === 'person') return false;
+        if (!c.poster_path) return false;
+        if (excl && excl[keyOf(c)]) return false;
+        var min = numSet('min_rating', 6);
+        if (min > 0 && (+c.vote_count || 0) >= 30 && (+c.vote_average || 0) < min) return false;
+        return true;
+    }
+
+    function pickSeeds(sig) {
+        var n = numSet('seeds', 10);
+        var byEw = function (a, b) { return b.ew - a.ew; };
+        var sorted = sig.items.filter(function (it) { return it.w >= 1; }).sort(byEw);
+        if (sorted.length < 3) sorted = sig.items.slice().sort(byEw);
+
+        var byKind = { movie: [], tv: [], anime: [] };
+        sorted.forEach(function (it) { byKind[kindOf(it.card)].push(it); });
+
+        var seeds = [], used = {};
+        ['anime', 'tv', 'movie'].forEach(function (k) {
+            byKind[k].slice(0, 3).forEach(function (it) { seeds.push(it); used[it.key] = 1; });
+        });
+        sorted.forEach(function (it) {
+            if (seeds.length < n && !used[it.key]) { seeds.push(it); used[it.key] = 1; }
+        });
+        return seeds.sort(byEw).slice(0, n);
+    }
+
+    function seedTask(seed) {
+        return function (cb) {
+            var t = mediaType(seed.card), id = seed.card.id;
+            runAll([
+                function (c) { tmdb(t + '/' + id + '/recommendations', { page: 1 }, c); },
+                function (c) { tmdb(t + '/' + id + '/similar', { page: 1 }, c); }
+            ], 2, function (r) {
+                cb({ seed: seed, recs: (r[0] && r[0].results) || [], similar: (r[1] && r[1].results) || [] });
+            });
+        };
+    }
+
+    function aggregate(seedResults, profile, excl) {
+        var cand = {};
+        seedResults.forEach(function (sr) {
+            var w = sr.seed.ew;
+            [[sr.recs, 1], [sr.similar, 0.45]].forEach(function (pair) {
+                var list = pair[0], len = list.length;
+                list.forEach(function (c, i) {
+                    if (!passes(c, excl)) return;
+                    var k = keyOf(c);
+                    var e = cand[k] || (cand[k] = { card: c, base: 0, hits: 0, seeds: {} });
+                    e.base += w * pair[1] * (1 - i / (len + 10));
+                    if (!e.seeds[sr.seed.key]) { e.seeds[sr.seed.key] = 1; e.hits++; }
+                });
+            });
+        });
+
+        var arr = values(cand), maxB = 0;
+        arr.forEach(function (e) { if (e.base > maxB) maxB = e.base; });
+        arr.forEach(function (e) {
+            e.score = (maxB ? e.base / maxB : 0)
+                + affinity(e.card, profile) * 0.55
+                + quality(e.card) * 0.45
+                + Math.min(e.hits - 1, 4) * 0.12;
+        });
+        return arr;
+    }
+
+    // Жадное переранжирование для разнообразия (жанры и источники)
+    function diversify(entries, limit) {
+        var pool = entries.slice().sort(function (a, b) { return b.score - a.score; }).slice(0, Math.max(limit * 3, 60));
+        var out = [], gUse = {}, sUse = {};
+        while (pool.length && out.length < limit) {
+            var bi = 0, bs = -1e9;
+            for (var i = 0; i < pool.length; i++) {
+                var e = pool[i];
+                var g = canon(genreIds(e.card))[0];
+                var pen = (gUse[g] || 0) * 0.06;
+                var sk = Object.keys(e.seeds || {});
+                if (sk.length === 1) pen += (sUse[sk[0]] || 0) * 0.05;
+                var s = e.score - pen;
+                if (s > bs) { bs = s; bi = i; }
+            }
+            var pick = pool.splice(bi, 1)[0];
+            out.push(pick);
+            var pg = canon(genreIds(pick.card))[0];
+            gUse[pg] = (gUse[pg] || 0) + 1;
+            var ks = Object.keys(pick.seeds || {});
+            if (ks.length === 1) sUse[ks[0]] = (sUse[ks[0]] || 0) + 1;
+        }
+        return out.map(function (e) { return decorate(e.card); });
+    }
+
+    function rerank(list, profile, excl, aw) {
+        aw = aw === undefined ? 0.7 : aw;
+        var seen = {};
+        var src = (list || []).filter(function (c) {
+            if (!passes(c, excl)) return false;
+            var k = keyOf(c);
+            if (seen[k]) return false;
+            seen[k] = 1;
+            return true;
+        });
+        var len = src.length;
+        return src.map(function (c, i) {
+            return { c: c, s: affinity(c, profile) * aw + quality(c) * 0.4 + (1 - i / (len + 5)) * 0.5 };
+        }).sort(function (a, b) { return b.s - a.s; }).map(function (x) { return decorate(x.c); });
+    }
+
+    function mergeUnique(a, b) {
+        var seen = {}, out = [];
+        a.concat(b).forEach(function (c) { var k = keyOf(c); if (!seen[k]) { seen[k] = 1; out.push(c); } });
+        return out;
+    }
+
+    function results(r) { return (r && r.results) || []; }
+
+    // ------------------------------------------------------------------
+    // Источники аниме: AniLibria (JSON API) и Jut.su (HTML-каталог)
+    // Каждый тайтл сопоставляется с карточкой TMDB, чтобы он открывался в Lampa
+    // как обычно и участвовал в подборе по вкусу.
+    // ------------------------------------------------------------------
+
+    var AL_DEFAULT = 'https://anilibria.top/api/v1';
+    var JUT_HOST = 'https://jut.su';
+
+    var AL_SORTS = [
+        { id: 'FRESH_AT_DESC', title: 'Свежие серии' },
+        { id: 'RATING_DESC', title: 'Лучшие по рейтингу' },
+        { id: 'YEAR_DESC', title: 'Самые новые' }
+    ];
+    var AL_GENRES = [
+        [14, 'Экшен'], [29, 'Фэнтези'], [34, 'Исекай'], [1, 'Комедия'], [11, 'Романтика'], [8, 'Драма'],
+        [10, 'Повседневность'], [22, 'Фантастика'], [27, 'Приключения'], [25, 'Детектив'], [9, 'Мистика'],
+        [28, 'Сверхъестественное'], [3, 'Психологическое'], [6, 'Триллер'], [13, 'Ужасы'], [12, 'Спорт'],
+        [7, 'Школа'], [2, 'Меха'], [5, 'Сейнен'], [4, 'Сёнен'], [20, 'Сёдзе']
+    ];
+    var JUT_LISTS = [
+        ['order-by-add', 'Новое на сайте'], ['ongoing', 'Онгоинги'],
+        ['action', 'Экшен'], ['fantasy', 'Фэнтези'], ['romance', 'Романтика'], ['comedy', 'Комедия'],
+        ['drama', 'Драма'], ['everyday', 'Повседневность'], ['adventure', 'Приключения'], ['mystic', 'Мистика'],
+        ['detective', 'Детектив'], ['psychology', 'Психология'], ['school', 'Школа'], ['sport', 'Спорт'],
+        ['horror', 'Ужасы'], ['thriller', 'Триллер'], ['mecha', 'Меха'], ['historical', 'Исторический'],
+        ['magic', 'Магия'], ['shonen', 'Сёнен'], ['shojo', 'Сёдзё']
+    ];
+
+    function animeSource() { return String(sget('anime_source', 'all')); }
+    function useAL() { var s = animeSource(); return s === 'all' || s === 'anilibria'; }
+    function useJut() { var s = animeSource(); return s === 'all' || s === 'jutsu'; }
+    function siteLabel() { var s = animeSource(); return s === 'anilibria' ? 'AniLibria' : (s === 'jutsu' ? 'Jut.su' : 'AniLibria + Jut.su'); }
+
+    function isAndroid() {
+        try { return !!(Lampa.Platform && Lampa.Platform.is && Lampa.Platform.is('android')); } catch (e) { return false; }
+    }
+
+    function xhrText(url, ok, fail) {
+        try {
+            var x = new XMLHttpRequest();
+            x.open('GET', url, true);
+            x.timeout = 15000;
+            x.onload = function () { if (x.status >= 200 && x.status < 300) ok(x.responseText || ''); else fail(); };
+            x.onerror = x.ontimeout = function () { fail(); };
+            x.send();
+        } catch (e) { fail(); }
+    }
+
+    var textCache = {};
+
+    // Jut.su не отдаёт CORS-заголовки: на Android используем нативный запрос Lampa,
+    // иначе — прямой запрос и затем CORS-прокси из настроек.
+    function fetchText(url, check, ok) {
+        if (textCache[url]) { var hit = textCache[url]; setTimeout(function () { ok(hit); }, 0); return; }
+
+        var cors = String(sget('cors', '') || '').replace(/\s+/g, '');
+        var tries = [];
+
+        if (isAndroid() && Lampa.Reguest) {
+            tries.push(function (cb) {
+                try {
+                    var n = new Lampa.Reguest();
+                    if (!n.native) return cb('');
+                    n.native(url, function (t) { cb(typeof t === 'string' ? t : ''); }, function () { cb(''); }, false, { dataType: 'text', timeout: 15000 });
+                } catch (e) { cb(''); }
+            });
+        }
+        tries.push(function (cb) { xhrText(url, cb, function () { cb(''); }); });
+        if (cors) {
+            var proxied = cors.indexOf('{url}') >= 0 ? cors.replace('{url}', encodeURIComponent(url)) : cors + url;
+            tries.push(function (cb) { xhrText(proxied, cb, function () { cb(''); }); });
+        }
+
+        var i = 0;
+        (function next() {
+            if (i >= tries.length) return ok('');
+            tries[i++](function (t) {
+                if (t && t.indexOf(check) >= 0) { textCache[url] = t; ok(t); }
+                else next();
+            });
+        })();
+    }
+
+    function decodeHtml(s) {
+        return String(s || '')
+            .replace(/&quot;/g, '"').replace(/&#0?39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+            .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
+    }
+
+    function parseJut(html) {
+        var out = [], parts = String(html || '').split('<div class="all_anime_global');
+        for (var i = 1; i < parts.length; i++) {
+            var b = parts[i];
+            var slug = (b.match(/<a href="\/([^"\/]+)\/"/) || [])[1];
+            if (!slug) continue;
+            var lines = ((b.match(/class="aailines">([\s\S]*?)<\/div>/) || [])[1]) || '';
+            out.push({
+                key: 'jut_' + slug,
+                slug: slug,
+                ru: decodeHtml((b.match(/class="aaname">([^<]*)</) || [])[1]),
+                en: decodeHtml((b.match(/tooltip_title_in_anime">[^<]*<\/a><br\s*\/?>([^<]*)</) || [])[1]),
+                year: parseInt((b.match(/anime_year_(\d{4})/) || [])[1], 10) || 0,
+                movie: /фильм/i.test(lines) && !/сери/i.test(lines)
+            });
+        }
+        return out;
+    }
+
+    function jutPage(list, page, ok) {
+        var url = JUT_HOST + '/anime/' + list + '/' + (page > 1 ? 'page-' + page + '/' : '');
+        fetchText(url, 'all_anime_global', function (html) { ok(html ? parseJut(html) : []); });
+    }
+
+    function alBase() { return String(sget('al_api', AL_DEFAULT) || AL_DEFAULT).replace(/\s+/g, '').replace(/\/+$/, ''); }
+
+    function alItem(r) {
+        if (!r || !r.id) return null;
+        if (r.age_rating && r.age_rating.is_adult) return null;
+        var n = r.name || {};
+        return { key: 'al_' + r.id, alias: r.alias || '', ru: n.main || '', en: n.english || '', year: +r.year || 0, movie: !!(r.type && r.type.value === 'MOVIE') };
+    }
+
+    function alList(path, ok) {
+        getJson(alBase() + '/' + path, function (json) {
+            var arr = Array.isArray(json) ? json : ((json && json.data) || []);
+            var pg = json && json.meta && json.meta.pagination;
+            ok(arr.map(alItem).filter(Boolean), (pg && pg.total_pages) || 1);
+        });
+    }
+
+    function alCatalog(sort, genre, page, ok) {
+        var q = 'anime/catalog/releases?page=' + page + '&limit=30&' + encodeURIComponent('f[sorting]') + '=' + sort;
+        if (genre) q += '&' + encodeURIComponent('f[genres]') + '=' + genre;
+        alList(q, ok);
+    }
+
+    // --- Сопоставление с TMDB (с постоянным кэшем) ---
+
+    var RESOLVE_LIMIT = 900;
+    var resolved = null;
+    var saveTimer = null;
+
+    function resolvedMap() {
+        if (!resolved) {
+            var m = sget('resolve', {});
+            resolved = (m && typeof m === 'object' && !Array.isArray(m)) ? m : {};
+        }
+        return resolved;
+    }
+
+    function saveResolved() {
+        clearTimeout(saveTimer);
+        saveTimer = setTimeout(function () {
+            var m = resolvedMap(), keys = Object.keys(m);
+            if (keys.length > RESOLVE_LIMIT) keys.slice(0, keys.length - RESOLVE_LIMIT).forEach(function (k) { delete m[k]; });
+            sset('resolve', m);
+        }, 1500);
+    }
+
+    function compact(c, type) {
+        return {
+            i: c.id, m: type, n: titleOf(c), o: c.original_title || c.original_name || '',
+            p: c.poster_path || '', b: c.backdrop_path || '', g: genreIds(c),
+            v: +c.vote_average || 0, c: +c.vote_count || 0, l: c.original_language || '',
+            d: c.first_air_date || c.release_date || ''
+        };
+    }
+
+    function expand(x) {
+        var c = {
+            id: x.i, media_type: x.m, poster_path: x.p, backdrop_path: x.b, genre_ids: x.g || [],
+            vote_average: x.v, vote_count: x.c, original_language: x.l, source: 'tmdb'
+        };
+        if (x.m === 'tv') { c.name = x.n; c.original_name = x.o; c.first_air_date = x.d; }
+        else { c.title = x.n; c.original_title = x.o; c.release_date = x.d; }
+        return c;
+    }
+
+    var SEASON_RE = /(\b\d+(st|nd|rd|th)\s+season\b|\bseason\s*\d+\b|\bpart\s*\d+\b|\bcour\s*\d+\b|\bfinal season\b|\d+\s*сезон|сезон\s*\d+|финальный сезон|часть\s*\d+|\s(ii|iii|iv)$)/i;
+
+    function hasSeason(s) {
+        s = String(s || '').trim();
+        return SEASON_RE.test(s) || /\s\d{1,2}$/.test(s);
+    }
+
+    function cleanTitle(s) {
+        return String(s || '')
+            .replace(/\(.*?\)/g, ' ')
+            .replace(new RegExp(SEASON_RE.source, 'gi'), ' ')
+            .replace(/\s+\d{1,2}\s*$/, '')
+            .replace(/[\s:\-–—.,]+$/, '')
+            .replace(/[\s:]+the$/i, '')
+            .replace(/\s+/g, ' ').trim();
+    }
+
+    function pickMatch(list, item, seasonal) {
+        var best = null, bs = -1e9;
+        list.slice(0, 10).forEach(function (r, idx) {
+            if (!r || !r.poster_path) return;
+            var g = genreIds(r);
+            var ja = r.original_language === 'ja' || (r.origin_country || []).indexOf('JP') >= 0;
+            var an = g.indexOf(16) >= 0;
+            if (!ja && !an) return;
+            var s = (ja ? 1 : 0) + (an ? 1 : 0) - idx * 0.15;
+            var y = parseInt(String(r.first_air_date || r.release_date || '').slice(0, 4), 10);
+            if (item.year && y) {
+                if (!seasonal) s -= Math.min(Math.abs(y - item.year), 5) * 0.2;
+                else if (y > item.year + 1) s -= 1;
+            }
+            if (s > bs) { bs = s; best = r; }
+        });
+        return best;
+    }
+
+    function resolveItem(item, cb) {
+        var m = resolvedMap(), hit = m[item.key];
+        if (hit && hit.i) { remember(item, hit); return cb(expand(hit)); }
+        if (hit && hit.f && Date.now() - hit.f < 7 * 864e5) return cb(null);
+
+        var type = item.movie ? 'movie' : 'tv', other = item.movie ? 'tv' : 'movie';
+        var seasonal = hasSeason(item.en) || hasSeason(item.ru);
+        var q = [], seen = {};
+
+        function add(t, s, y) {
+            s = String(s || '').trim();
+            if (s.length < 2) return;
+            var k = t + '|' + s.toLowerCase() + '|' + (y || '');
+            if (seen[k]) return;
+            seen[k] = 1;
+            q.push({ t: t, s: s, y: y });
+        }
+
+        add(type, item.en, seasonal ? 0 : item.year);
+        add(type, cleanTitle(item.en));
+        if (!seasonal) add(type, item.ru, item.year);
+        add(type, cleanTitle(item.ru));
+        add(other, cleanTitle(item.en) || cleanTitle(item.ru));
+
+        var i = 0;
+        (function next() {
+            if (i >= q.length) { m[item.key] = { f: Date.now() }; saveResolved(); return cb(null); }
+            var x = q[i++];
+            var params = { query: x.s };
+            if (x.y) params[x.t === 'tv' ? 'first_air_date_year' : 'year'] = x.y;
+            tmdb('search/' + x.t, params, function (json) {
+                var r = pickMatch(results(json), item, seasonal);
+                if (r) {
+                    var cc = compact(r, x.t);
+                    m[item.key] = cc;
+                    saveResolved();
+                    remember(item, cc);
+                    cb(expand(cc));
+                }
+                else next();
+            });
+        })();
+    }
+
+    function resolveAll(items, done) {
+        runAll(items.map(function (it) { return function (cb) { resolveItem(it, cb); }; }), 5, function (res) {
+            var seen = {}, out = [];
+            res.forEach(function (c) {
+                if (!c) return;
+                var k = keyOf(c);
+                if (seen[k]) return;
+                seen[k] = 1;
+                out.push(c);
+            });
+            done(out);
+        });
+    }
+
+    // --- Ссылки «карточка TMDB → страница на сайте» ---
+
+    var AL_SITE_DEFAULT = 'https://anilibria.fun';
+    var LINKS_LIMIT = 1500;
+    var links = null;
+    var linksTimer = null;
+
+    function linksMap() {
+        if (!links) {
+            var m = sget('links', {});
+            links = (m && typeof m === 'object' && !Array.isArray(m)) ? m : {};
+        }
+        return links;
+    }
+
+    function remember(item, cc) {
+        var m = linksMap(), k = cc.m + '_' + cc.i;
+        var cur = m[k] || {};
+        var changed = false;
+        if (item.alias && cur.a !== item.alias) { cur.a = item.alias; changed = true; }
+        if (item.slug && cur.j !== item.slug) { cur.j = item.slug; changed = true; }
+        if (!changed) return;
+        delete m[k];
+        m[k] = cur;
+        clearTimeout(linksTimer);
+        linksTimer = setTimeout(function () {
+            var keys = Object.keys(m);
+            if (keys.length > LINKS_LIMIT) keys.slice(0, keys.length - LINKS_LIMIT).forEach(function (x) { delete m[x]; });
+            sset('links', m);
+        }, 1500);
+    }
+
+    function alSite() { return String(sget('al_site', AL_SITE_DEFAULT) || AL_SITE_DEFAULT).replace(/\s+/g, '').replace(/\/+$/, ''); }
+
+    function siteLinks(movie, type) {
+        var l = linksMap()[type + '_' + movie.id] || {};
+        var out = [];
+        if (l.a) out.push({ title: 'Открыть на AniLibria', url: alSite() + '/anime/' + l.a });
+        if (l.j) out.push({ title: 'Открыть на Jut.su', url: JUT_HOST + '/' + l.j + '/' });
+        if (!l.a && isAnime(movie)) {
+            var q = movie.original_name || movie.original_title || titleOf(movie);
+            out.push({ title: 'Найти на AniLibria', subtitle: q, url: alSite() + '/catalog?search=' + encodeURIComponent(q) });
+        }
+        return out;
+    }
+
+    function openUrl(url) {
+        var opened = false;
+        try {
+            if (window.Lampa && Lampa.Android && typeof Lampa.Android.openBrowser === 'function') { Lampa.Android.openBrowser(url); opened = true; }
+        } catch (e) { }
+        if (!opened) {
+            try {
+                if (window.AndroidJS && typeof window.AndroidJS.openBrowser === 'function') { window.AndroidJS.openBrowser(url); opened = true; }
+            } catch (e) { }
+        }
+        if (!opened) {
+            try { var w = window.open(url, '_blank'); opened = !!w; } catch (e) { }
+        }
+        if (!opened) noty('Откройте в браузере: ' + url);
+    }
+
+    function siteMenu(items) {
+        var ctrl = currentController();
+        if (items.length === 1) return openUrl(items[0].url);
+        Lampa.Select.show({
+            title: 'Смотреть на сайте',
+            items: items,
+            onBack: function () { Lampa.Controller.toggle(ctrl); },
+            onSelect: function (a) {
+                openUrl(a.url);
+                setTimeout(function () { Lampa.Controller.toggle(ctrl); }, 10);
+            }
+        });
+    }
+
+    function siteTask(fetcher) {
+        return function (c) {
+            fetcher(function (items) { resolveAll(items || [], function (cards) { c({ results: cards }); }); });
+        };
+    }
+
+    // ------------------------------------------------------------------
+    // Сборка главного экрана рекомендаций
+    // ------------------------------------------------------------------
+
+    var memory = { lists: {}, main: null, signature: '', time: 0 };
+
+    function resetCache() {
+        memory = { lists: {}, main: null, signature: '', time: 0 };
+    }
+
+    function buildMain(done, force) {
+        var sig = collectSignals();
+        var signature = sig.items.length + ':' + sig.items.slice(0, 15).map(function (i) { return i.key; }).join(',') + ':' + Object.keys(sig.exclude).length;
+
+        if (!force && memory.main && memory.signature === signature && Date.now() - memory.time < CACHE_TTL) return done(memory.main);
+
+        var profile = buildProfile(sig);
+        var excl = sig.exclude;
+        var seeds = profile.empty ? [] : pickSeeds(sig);
+        var tasks = seeds.map(seedTask);
+        var extraNames = [];
+        var today = isoDate(0);
+        var animeOn = flag('anime', true);
+
+        function addExtra(name, fn) { extraNames.push(name); tasks.push(fn); }
+
+        addExtra('trending', function (c) {
+            runAll([
+                function (cc) { tmdb('trending/all/week', { page: 1 }, cc); },
+                function (cc) { tmdb('trending/all/week', { page: 2 }, cc); }
+            ], 2, function (r) { c({ results: results(r[0]).concat(results(r[1])) }); });
+        });
+
+        var siteMode = animeOn && animeSource() !== 'tmdb';
+
+        if (siteMode) {
+            if (useAL()) {
+                addExtra('al_latest', siteTask(function (cb) { alList('anime/releases/latest?limit=40', cb); }));
+                addExtra('al_top', siteTask(function (cb) { alCatalog('RATING_DESC', 0, 1, cb); }));
+            }
+            if (useJut()) {
+                addExtra('jut_new', siteTask(function (cb) { jutPage('order-by-add', 1, cb); }));
+                addExtra('jut_ongoing', siteTask(function (cb) { jutPage('ongoing', 1, cb); }));
+            }
+        }
+
+        if (animeOn && !siteMode) {
+            addExtra('anime_season', function (c) {
+                tmdb('discover/tv', {
+                    with_genres: '16', with_original_language: 'ja',
+                    'first_air_date.gte': isoDate(-150), 'first_air_date.lte': today,
+                    'vote_count.gte': 5, sort_by: 'popularity.desc'
+                }, c);
+            });
+            addExtra('anime_pop', function (c) {
+                runAll([
+                    function (cc) { tmdb('discover/tv', { with_genres: '16', with_original_language: 'ja', 'vote_count.gte': 150, sort_by: 'popularity.desc', page: 1 }, cc); },
+                    function (cc) { tmdb('discover/tv', { with_genres: '16', with_original_language: 'ja', 'vote_count.gte': 150, sort_by: 'popularity.desc', page: 2 }, cc); }
+                ], 2, function (r) { c({ results: results(r[0]).concat(results(r[1])) }); });
+            });
+        }
+
+        if (!profile.empty && profile.top.length) {
+            var movieTop = profile.top.filter(function (id) { return labelOf(GENRES, id); }).slice(0, 2);
+            if (movieTop.length) {
+                addExtra('gems', function (c) {
+                    tmdb('discover/movie', {
+                        with_genres: movieTop.join('|'), 'vote_average.gte': 7.2,
+                        'vote_count.gte': 150, 'vote_count.lte': 2000, sort_by: 'vote_average.desc'
+                    }, c);
+                });
+            }
+            var tvTop = [];
+            profile.top.forEach(function (id) { var t = toTv(id); if (t && t !== 16 && tvTop.indexOf(t) < 0) tvTop.push(t); });
+            if (tvTop.length) {
+                addExtra('tv_genre', function (c) {
+                    tmdb('discover/tv', { with_genres: tvTop.slice(0, 2).join('|'), 'vote_average.gte': 7.3, 'vote_count.gte': 300, sort_by: 'popularity.desc' }, c);
+                });
+            }
+        }
+
+        if (profile.empty) {
+            addExtra('top_movie', function (c) { tmdb('movie/top_rated', { page: 1 }, c); });
+            addExtra('top_tv', function (c) { tmdb('tv/top_rated', { page: 1 }, c); });
+            addExtra('pop_movie', function (c) { tmdb('discover/movie', { 'primary_release_date.gte': isoDate(-365), 'vote_count.gte': 200, sort_by: 'popularity.desc' }, c); });
+        }
+
+        runAll(tasks, 6, function (res) {
+            var seedRes = res.slice(0, seeds.length);
+            var extra = {};
+            extraNames.forEach(function (n, i) { extra[n] = res[seeds.length + i]; });
+
+            var lists = {}, lines = [];
+
+            function line(id, title, cards, more) {
+                if (!cards || cards.length < 3) return;
+                lists[id] = cards;
+                lines.push({
+                    title: title,
+                    results: cards.slice(0, PAGE),
+                    url: P + '_' + id,
+                    smartrec: more || { mode: 'list', id: id }
+                });
+            }
+
+            // Пул аниме с сайтов: если он загрузился, аниме в подборках берётся только из него
+            var sitePool = null;
+            if (siteMode) {
+                sitePool = {};
+                ['al_latest', 'al_top', 'jut_new', 'jut_ongoing'].forEach(function (n) {
+                    results(extra[n]).forEach(function (c) { sitePool[keyOf(c)] = c; });
+                });
+                if (!Object.keys(sitePool).length) sitePool = null;
+            }
+            function animeOk(c) {
+                c = c.card || c;
+                return !sitePool || kindOf(c) !== 'anime' || !!sitePool[keyOf(c)];
+            }
+
+            if (!profile.empty) {
+                var allRaw = aggregate(seedRes, profile, excl);
+                var all = allRaw.filter(animeOk);
+
+                line('for_you', 'Подобрано для вас', diversify(all, 60));
+                line('movies', 'Фильмы для вас', diversify(all.filter(function (e) { return kindOf(e.card) === 'movie'; }), 100));
+                line('series', 'Сериалы для вас', diversify(all.filter(function (e) { return kindOf(e.card) === 'tv'; }), 100));
+
+                if (animeOn && sitePool) {
+                    // Каталог сайтов, отсортированный под ваш вкус; бонус тем, что TMDB советует по вашей истории
+                    var tmdbScore = {};
+                    allRaw.forEach(function (e) { tmdbScore[keyOf(e.card)] = e.score; });
+                    var scored = values(sitePool).filter(function (c) { return passes(c, excl); }).map(function (c) {
+                        var ts = tmdbScore[keyOf(c)];
+                        return { card: c, seeds: {}, score: affinity(c, profile) * 0.8 + quality(c) * 0.4 + (ts !== undefined ? 0.8 + ts * 0.5 : 0) };
+                    });
+                    line('anime', 'Аниме для вас (' + siteLabel() + ')', diversify(scored, 100));
+                }
+                else if (animeOn) {
+                    var animeCards = diversify(all.filter(function (e) { return kindOf(e.card) === 'anime'; }), 100);
+                    if (animeCards.length < 12) animeCards = mergeUnique(animeCards, rerank(results(extra.anime_pop), profile, excl));
+                    line('anime', 'Аниме для вас', animeCards);
+                }
+
+                if (flag('because', true)) {
+                    seedRes.filter(function (sr) { return sr.recs.length || sr.similar.length; }).slice(0, 3).forEach(function (sr) {
+                        var cards = rerank(sr.recs.concat(sr.similar), profile, excl, 0.4).filter(animeOk);
+                        line('because_' + sr.seed.key, 'Потому что вы смотрели «' + titleOf(sr.seed.card) + '»', cards);
+                    });
+                }
+
+                if (extra.gems) line('gems', 'Скрытые жемчужины в ваших жанрах', rerank(results(extra.gems), profile, excl, 0.3));
+                if (extra.tv_genre) line('tv_genre', 'Сильные сериалы в ваших жанрах', rerank(results(extra.tv_genre), profile, excl, 0.5));
+            }
+            else {
+                line('pop_movie', 'Хиты года', rerank(results(extra.pop_movie), profile, excl));
+                line('top_movie', 'Лучшие фильмы всех времён', rerank(results(extra.top_movie), profile, excl));
+                line('top_tv', 'Лучшие сериалы', rerank(results(extra.top_tv), profile, excl));
+                if (animeOn) line('anime_pop', 'Популярное аниме', rerank(results(extra.anime_pop), profile, excl));
+            }
+
+            if (siteMode) {
+                var siteCards = function (n) {
+                    return results(extra[n]).filter(function (c) { return passes(c, excl); }).map(decorate);
+                };
+                line('al_latest', 'AniLibria: свежие серии', siteCards('al_latest'), { mode: 'site', site: 'al', sort: 'FRESH_AT_DESC' });
+                line('jut_new', 'Jut.su: новое на сайте', siteCards('jut_new'), { mode: 'site', site: 'jut', list: 'order-by-add' });
+                line('jut_ongoing', 'Jut.su: онгоинги', siteCards('jut_ongoing'), { mode: 'site', site: 'jut', list: 'ongoing' });
+                line('al_top', 'AniLibria: лучшее по рейтингу', siteCards('al_top'), { mode: 'site', site: 'al', sort: 'RATING_DESC' });
+            }
+            else if (animeOn) line('anime_season', 'Аниме: новинки сезона', rerank(results(extra.anime_season), profile, excl, 0.4));
+
+            line('trending', profile.empty ? 'В тренде на этой неделе' : 'Тренды недели под ваш вкус', rerank(results(extra.trending), profile, excl, 0.8).filter(animeOk));
+
+            memory.sitePool = sitePool;
+            memory.lists = extend(memory.lists, lists);
+            memory.main = lines;
+            memory.signature = signature;
+            memory.time = Date.now();
+            memory.empty = profile.empty;
+
+            done(lines);
+        });
+    }
+
+    // ------------------------------------------------------------------
+    // «Похожее» для конкретного тайтла
+    // ------------------------------------------------------------------
+
+    function buildSimilar(type, id, done) {
+        var lid = 'sim_' + type + '_' + id;
+        if (memory.lists[lid]) return done(memory.lists[lid]);
+
+        tmdb(type + '/' + id, {}, function (src) {
+            var srcG = canon(genreIds(src));
+            var srcAnime = isAnime(src);
+            runAll([
+                function (c) { tmdb(type + '/' + id + '/recommendations', { page: 1 }, c); },
+                function (c) { tmdb(type + '/' + id + '/recommendations', { page: 2 }, c); },
+                function (c) { tmdb(type + '/' + id + '/similar', { page: 1 }, c); },
+                function (c) { tmdb(type + '/' + id + '/similar', { page: 2 }, c); }
+            ], 4, function (r) {
+                var sig = collectSignals();
+                var profile = buildProfile(sig);
+                var excl = extend({}, sig.exclude);
+                excl[type + '_' + id] = 1;
+
+                var cand = {};
+                [[results(r[0]).concat(results(r[1])), 1], [results(r[2]).concat(results(r[3])), 0.5]].forEach(function (pair) {
+                    var list = pair[0], len = list.length;
+                    list.forEach(function (c, i) {
+                        if (!passes(c, excl)) return;
+                        var k = keyOf(c);
+                        var e = cand[k] || (cand[k] = { card: c, base: 0 });
+                        e.base += pair[1] * (1 - i / (len + 10));
+                    });
+                });
+
+                var arr = values(cand).map(function (e) {
+                    var g = canon(genreIds(e.card));
+                    var overlap = 0;
+                    g.forEach(function (x) { if (srcG.indexOf(x) >= 0) overlap++; });
+                    overlap = srcG.length ? overlap / srcG.length : 0;
+                    var s = e.base + overlap * 0.6 + quality(e.card) * 0.4 + affinity(e.card, profile) * 0.2;
+                    if (e.card.original_language && e.card.original_language === src.original_language) s += 0.1;
+                    s += (isAnime(e.card) === srcAnime) ? 0.25 : -0.35;
+                    if (memory.sitePool && memory.sitePool[keyOf(e.card)]) s += 0.3;
+                    return { c: e.card, s: s };
+                }).sort(function (a, b) { return b.s - a.s; }).map(function (x) { return decorate(x.c); });
+
+                memory.lists[lid] = arr;
+                done(arr);
+            });
+        });
+    }
+
+    // ------------------------------------------------------------------
+    // Умный поиск (конструктор discover)
+    // ------------------------------------------------------------------
+
+    function defaultSearch() { return { kind: 'movie', genre: 0, period: 'any', rating: 0, sort: 'popularity' }; }
+    var searchState = defaultSearch();
+
+    function genresFor(kind) {
+        if (kind === 'tv' || kind === 'anime') return GENRES.filter(function (g) { return g.id !== 16 && toTv(g.id); });
+        if (kind === 'anime_movie' || kind === 'cartoon') return GENRES.filter(function (g) { return g.id !== 16; });
+        return GENRES;
+    }
+
+    function buildDiscover(s) {
+        var isTv = s.kind === 'tv' || s.kind === 'anime';
+        var path = 'discover/' + (isTv ? 'tv' : 'movie');
+        var dateKey = isTv ? 'first_air_date' : 'primary_release_date';
+        var today = isoDate(0);
+        var params = { include_adult: 'false' };
+        var genres = [];
+        var parts = [labelOf(KINDS, s.kind)];
+
+        if (s.kind === 'anime' || s.kind === 'anime_movie') { genres.push(16); params.with_original_language = 'ja'; }
+        if (s.kind === 'cartoon') genres.push(16, 10751);
+        if (s.genre) {
+            var g = isTv ? toTv(s.genre) : s.genre;
+            if (g && genres.indexOf(g) < 0) genres.push(g);
+            parts.push(genreName(s.genre));
+        }
+        if (genres.length) params.with_genres = genres.join(',');
+
+        var per = null;
+        PERIODS.forEach(function (p) { if (p.id === s.period) per = p; });
+        var to = null;
+        if (per && per.id === 'new') { params[dateKey + '.gte'] = isoDate(-365); to = today; }
+        else if (per) {
+            if (per.from) params[dateKey + '.gte'] = per.from;
+            if (per.to) to = per.to;
+        }
+        if (per && per.id !== 'any') parts.push(per.title);
+
+        if (s.rating) { params['vote_average.gte'] = s.rating; parts.push('★ ' + s.rating + '+'); }
+
+        if (s.sort === 'rating') { params.sort_by = 'vote_average.desc'; params['vote_count.gte'] = isTv ? 150 : 300; }
+        else if (s.sort === 'new') { params.sort_by = dateKey + '.desc'; params['vote_count.gte'] = 5; if (!to || to > today) to = today; }
+        else if (s.sort === 'votes') { params.sort_by = 'vote_count.desc'; }
+        else { params.sort_by = 'popularity.desc'; params['vote_count.gte'] = s.sort === 'random' ? 100 : 20; }
+
+        if (s.rating && !params['vote_count.gte']) params['vote_count.gte'] = 50;
+        if (to) params[dateKey + '.lte'] = to;
+
+        return { mode: 'discover', path: path, params: params, random: s.sort === 'random', title: 'Поиск: ' + parts.join(' · ') };
+    }
+
+    function openSearch() {
+        var prev = currentController();
+
+        function back() { Lampa.Controller.toggle(prev); }
+        function later(fn) { setTimeout(fn, 10); }
+
+        function choose(title, list, current, set) {
+            Lampa.Select.show({
+                title: title,
+                items: list.map(function (o) { return { title: o.title, selected: o.id === current, value: o.id }; }),
+                onBack: function () { later(root); },
+                onSelect: function (a) { set(a.value); later(root); }
+            });
+        }
+
+        function moods() {
+            Lampa.Select.show({
+                title: 'Подборки по настроению',
+                items: MOODS.map(function (m, i) { return { title: m.title, value: i }; }),
+                onBack: function () { later(root); },
+                onSelect: function (a) {
+                    var m = MOODS[a.value];
+                    var params = extend({ include_adult: 'false' }, m.params);
+                    if (m.dynamic === 'fresh') { params['primary_release_date.gte'] = isoDate(-150); params['primary_release_date.lte'] = isoDate(0); }
+                    openList(m.title, { mode: 'discover', path: m.path, params: params });
+                }
+            });
+        }
+
+        function alMenu() {
+            var items = AL_SORTS.map(function (o) { return { title: o.title, sort: o.id, genre: 0 }; })
+                .concat(AL_GENRES.map(function (g) { return { title: 'Жанр: ' + g[1], subtitle: 'по рейтингу', sort: 'RATING_DESC', genre: g[0] }; }));
+            Lampa.Select.show({
+                title: 'Каталог AniLibria',
+                items: items,
+                onBack: function () { later(root); },
+                onSelect: function (a) {
+                    openList('AniLibria: ' + a.title.replace('Жанр: ', ''), { mode: 'site', site: 'al', sort: a.sort, genre: a.genre });
+                }
+            });
+        }
+
+        function jutMenu() {
+            Lampa.Select.show({
+                title: 'Каталог Jut.su',
+                items: JUT_LISTS.map(function (j, i) { return { title: (i > 1 ? 'Жанр: ' : '') + j[1], list: j[0], name: j[1] }; }),
+                onBack: function () { later(root); },
+                onSelect: function (a) { openList('Jut.su: ' + a.name, { mode: 'site', site: 'jut', list: a.list }); }
+            });
+        }
+
+        function root() {
+            var s = searchState;
+            Lampa.Select.show({
+                title: 'Умный поиск',
+                items: [
+                    { title: 'Подборки по настроению', subtitle: 'Готовые сценарии на вечер', act: 'mood' },
+                    { title: 'Каталог AniLibria', subtitle: 'Свежие серии, рейтинг, жанры', act: 'al' },
+                    { title: 'Каталог Jut.su', subtitle: 'Новое, онгоинги, жанры', act: 'jut' },
+                    { title: 'Тип: ' + labelOf(KINDS, s.kind), act: 'kind' },
+                    { title: 'Жанр: ' + (s.genre ? genreName(s.genre) : 'Любой'), act: 'genre' },
+                    { title: 'Годы: ' + labelOf(PERIODS, s.period), act: 'period' },
+                    { title: 'Рейтинг: ' + labelOf(RATINGS, s.rating), act: 'rating' },
+                    { title: 'Сортировка: ' + labelOf(SORTS, s.sort), act: 'sort' },
+                    { title: 'Показать результаты', subtitle: 'Открыть подборку по выбранным фильтрам', act: 'go' },
+                    { title: 'Сбросить фильтры', act: 'reset' }
+                ],
+                onBack: back,
+                onSelect: function (a) {
+                    if (a.act === 'mood') later(moods);
+                    else if (a.act === 'al') later(alMenu);
+                    else if (a.act === 'jut') later(jutMenu);
+                    else if (a.act === 'kind') later(function () {
+                        choose('Тип', KINDS, s.kind, function (v) {
+                            s.kind = v;
+                            if (s.genre && !genresFor(v).some(function (g) { return g.id === s.genre; })) s.genre = 0;
+                        });
+                    });
+                    else if (a.act === 'genre') later(function () {
+                        choose('Жанр', [{ id: 0, title: 'Любой' }].concat(genresFor(s.kind)), s.genre, function (v) { s.genre = v; });
+                    });
+                    else if (a.act === 'period') later(function () { choose('Годы', PERIODS, s.period, function (v) { s.period = v; }); });
+                    else if (a.act === 'rating') later(function () { choose('Рейтинг', RATINGS, s.rating, function (v) { s.rating = v; }); });
+                    else if (a.act === 'sort') later(function () { choose('Сортировка', SORTS, s.sort, function (v) { s.sort = v; }); });
+                    else if (a.act === 'reset') { searchState = defaultSearch(); later(root); }
+                    else if (a.act === 'go') {
+                        var d = buildDiscover(s);
+                        openList(d.title, d);
+                    }
+                }
+            });
+        }
+
+        root();
+    }
+
+    // ------------------------------------------------------------------
+    // Загрузка страниц списков
+    // ------------------------------------------------------------------
+
+    function shuffle(a) {
+        for (var i = a.length - 1; i > 0; i--) { var j = Math.floor(Math.random() * (i + 1)); var t = a[i]; a[i] = a[j]; a[j] = t; }
+        return a;
+    }
+
+    function loadList(object, page, ok, fail) {
+        var p = object.smartrec || {};
+        page = page || 1;
+
+        function slice(arr) {
+            arr = arr || [];
+            var total = Math.max(1, Math.ceil(arr.length / PAGE));
+            var res = arr.slice((page - 1) * PAGE, page * PAGE);
+            if (!res.length) return fail();
+            ok({ results: res, page: page, total_pages: total });
+        }
+
+        if (p.mode === 'list') {
+            if (memory.lists[p.id]) return slice(memory.lists[p.id]);
+            return buildMain(function () { slice(memory.lists[p.id]); }, true);
+        }
+
+        if (p.mode === 'similar') return buildSimilar(p.type, p.id, slice);
+
+        if (p.mode === 'site') {
+            var exclSite = collectSignals().exclude;
+            var fetcher = p.site === 'al'
+                ? function (cb) { alCatalog(p.sort || 'FRESH_AT_DESC', p.genre || 0, page, cb); }
+                : function (cb) { jutPage(p.list || 'order-by-add', page, function (items) { cb(items, items.length >= 20 ? page + 1 : page); }); };
+            return fetcher(function (items, totalPages) {
+                if (!items.length) return fail();
+                resolveAll(items, function (cards) {
+                    var res = cards.filter(function (c) { return passes(c, exclSite); }).map(decorate);
+                    if (!res.length && page === 1) return fail();
+                    ok({ results: res, page: page, total_pages: Math.max(page, totalPages || page) });
+                });
+            });
+        }
+
+        if (p.mode === 'discover') {
+            var excl = collectSignals().exclude;
+            var fetchPage = function (realPage) {
+                tmdb(p.path, extend({}, p.params, { page: realPage }), function (json) {
+                    var res = results(json).filter(function (c) { return passes(c, excl); }).map(decorate);
+                    if (p.random) shuffle(res);
+                    if (!res.length && page === 1) return fail();
+                    var totalPages = Math.min(json.total_pages || 1, 500) - (p.offset || 0);
+                    ok({ results: res, page: page, total_pages: Math.max(1, totalPages) });
+                });
+            };
+
+            if (p.random && p.offset === undefined) {
+                return tmdb(p.path, extend({}, p.params, { page: 1 }), function (json) {
+                    var tp = Math.min(json.total_pages || 1, 25);
+                    p.offset = Math.floor(Math.random() * tp);
+                    fetchPage(page + p.offset);
+                });
+            }
+            return fetchPage(page + (p.offset || 0));
+        }
+
+        fail();
+    }
+
+    // ------------------------------------------------------------------
+    // Компоненты Lampa
+    // ------------------------------------------------------------------
+
+    function currentController() {
+        try { return Lampa.Controller.enabled().name || 'content'; } catch (e) { return 'content'; }
+    }
+
+    function openList(title, params) {
+        Lampa.Activity.push({
+            url: '',
+            title: title,
+            component: P + '_list',
+            source: 'tmdb',
+            page: 1,
+            smartrec: params
+        });
+    }
+
+    function openMain() {
+        Lampa.Activity.push({
+            url: '',
+            title: 'Рекомендации для вас',
+            component: P + '_main',
+            source: 'tmdb',
+            page: 1
+        });
+    }
+
+    function MainComponent(object) {
+        var comp = new Lampa.InteractionMain(object);
+
+        comp.create = function () {
+            var self = this;
+            this.activity.loader(true);
+            buildMain(function (lines) {
+                if (lines.length) {
+                    self.build(lines);
+                    if (memory.empty && !object.__hinted) {
+                        object.__hinted = true;
+                        noty('Отмечайте «Нравится» и добавляйте в закладки — рекомендации станут точнее');
+                    }
+                }
+                else self.empty();
+            });
+            return this.render();
+        };
+
+        comp.onMore = function (data) {
+            if (data && data.smartrec) openList(data.title, data.smartrec);
+        };
+
+        return comp;
+    }
+
+    function ListComponent(object) {
+        var comp = new Lampa.InteractionCategory(object);
+
+        comp.create = function () {
+            this.activity.loader(true);
+            loadList(object, 1, this.build.bind(this), this.empty.bind(this));
+            return this.render();
+        };
+
+        comp.nextPageReuest = function (obj, resolve, reject) {
+            loadList(obj, obj.page, resolve.bind(comp), reject.bind(comp));
+        };
+
+        return comp;
+    }
+
+    // ------------------------------------------------------------------
+    // Кнопка в карточке фильма / сериала
+    // ------------------------------------------------------------------
+
+    function fullMenu(movie, type) {
+        var anime = isAnime(movie);
+        var blocked = isBlocked(type, movie.id);
+        var ctrl = currentController();
+
+        Lampa.Select.show({
+            title: titleOf(movie),
+            items: [
+                { title: 'Похожие тайтлы', subtitle: 'Рекомендации TMDB + совпадение жанров + ваш вкус', act: 'similar' },
+                { title: anime ? 'Лучшее аниме этих жанров' : 'Лучшее в этих жанрах', act: 'genre' },
+                { title: blocked ? 'Вернуть в рекомендации' : 'Не рекомендовать', subtitle: blocked ? '' : 'Скрыть и учесть как негативный сигнал', act: 'block' },
+                { title: 'Все мои рекомендации', act: 'main' }
+            ],
+            onBack: function () { Lampa.Controller.toggle(ctrl); },
+            onSelect: function (a) {
+                if (a.act === 'similar') {
+                    openList('Похожее на «' + titleOf(movie) + '»', { mode: 'similar', type: type, id: movie.id });
+                }
+                else if (a.act === 'genre') {
+                    var g = genreIds(movie);
+                    var pick = anime ? [16].concat(g.filter(function (x) { return x !== 16; }).slice(0, 1)) : g.slice(0, 2);
+                    var params = {
+                        include_adult: 'false',
+                        sort_by: 'vote_average.desc',
+                        'vote_count.gte': type === 'movie' ? 500 : 200
+                    };
+                    if (pick.length) params.with_genres = pick.join(',');
+                    if (anime) params.with_original_language = 'ja';
+                    var names = (movie.genres || []).filter(function (x) { return pick.indexOf(x.id) >= 0; }).map(function (x) { return x.name; });
+                    openList('Лучшее: ' + (names.join(', ') || 'жанр'), { mode: 'discover', path: 'discover/' + type, params: params });
+                }
+                else if (a.act === 'block') {
+                    var now = toggleBlock(movie, type);
+                    noty(now ? 'Больше не будет в рекомендациях' : 'Возвращено в рекомендации');
+                    setTimeout(function () { Lampa.Controller.toggle(ctrl); }, 10);
+                }
+                else if (a.act === 'main') openMain();
+            }
+        });
+    }
+
+    function listenFull() {
+        Lampa.Listener.follow('full', function (e) {
+            if (e.type !== 'complite') return;
+            var movie = e.data && e.data.movie;
+            if (!movie || !movie.id) return;
+            var type = (e.object && (e.object.method === 'tv' || e.object.method === 'movie')) ? e.object.method : mediaType(movie);
+
+            var src = e.object && e.object.source;
+            if (!src || src === 'tmdb' || src === 'cub') logView(movie, type);
+
+            try {
+                var render = e.object.activity.render();
+                var box = render.find('.full-start-new__buttons');
+                if (!box.length) box = render.find('.full-start__buttons');
+                if (!box.length || box.find('.' + P + '-btn').length) return;
+
+                if (flag('full_button', true)) {
+                    var btn = $('<div class="full-start__button selector ' + P + '-btn">' + ICON + '<span>Похожее</span></div>');
+                    btn.on('hover:enter', function () { fullMenu(movie, type); });
+                    box.append(btn);
+                }
+
+                var site = flag('site_button', true) ? siteLinks(movie, type) : [];
+                if (site.length) {
+                    var sbtn = $('<div class="full-start__button selector ' + P + '-btn ' + P + '-site">' + ICON_LINK + '<span>На сайте</span></div>');
+                    sbtn.on('hover:enter', function () { siteMenu(siteLinks(movie, type)); });
+                    box.append(sbtn);
+                }
+            } catch (err) {
+                console.log('SmartRec', 'full button error', err);
+            }
+        });
+    }
+
+    // ------------------------------------------------------------------
+    // Меню, настройки, стили
+    // ------------------------------------------------------------------
+
+    function addMenu() {
+        var list = $('.menu .menu__list').eq(0);
+        if (!list.length || list.find('[data-action="' + P + '"]').length) return;
+
+        var rec = $('<li class="menu__item selector" data-action="' + P + '"><div class="menu__ico">' + ICON + '</div><div class="menu__text">Рекомендации</div></li>');
+        var search = $('<li class="menu__item selector" data-action="' + P + '_search"><div class="menu__ico">' + ICON_SEARCH + '</div><div class="menu__text">Умный поиск</div></li>');
+
+        rec.on('hover:enter', openMain);
+        search.on('hover:enter', openSearch);
+
+        var anchor = list.find('[data-action="main"]');
+        if (anchor.length) { anchor.after(search); anchor.after(rec); }
+        else { list.append(rec); list.append(search); }
+    }
+
+    function addSettings() {
+        if (!Lampa.SettingsApi) return;
+
+        Lampa.SettingsApi.addComponent({ component: P, name: 'Умные рекомендации', icon: ICON });
+
+        function trig(name, def, title, descr) {
+            Lampa.SettingsApi.addParam({
+                component: P,
+                param: { name: P + '_' + name, type: 'trigger', 'default': def },
+                field: { name: title, description: descr },
+                onChange: resetCache
+            });
+        }
+        function sel(name, vals, def, title, descr) {
+            Lampa.SettingsApi.addParam({
+                component: P,
+                param: { name: P + '_' + name, type: 'select', values: vals, 'default': def },
+                field: { name: title, description: descr },
+                onChange: resetCache
+            });
+        }
+        function btn(name, title, descr, fn) {
+            Lampa.SettingsApi.addParam({
+                component: P,
+                param: { name: P + '_' + name, type: 'button' },
+                field: { name: title, description: descr },
+                onChange: fn
+            });
+        }
+
+        trig('menu', true, 'Пункты в меню', '«Рекомендации» и «Умный поиск» в боковом меню (нужен перезапуск)');
+        trig('full_button', true, 'Кнопка «Похожее» в карточке', 'Умный подбор похожих тайтлов и «не рекомендовать»');
+        trig('site_button', true, 'Кнопка «На сайте» в карточке аниме', 'Открыть страницу тайтла на AniLibria / Jut.su в браузере');
+        trig('hide_watched', true, 'Скрывать уже известное', 'Не показывать то, что есть в истории, закладках и просмотренном');
+        trig('anime', true, 'Разделы аниме', 'Отдельные подборки аниме и новинок сезона');
+        sel('anime_source', { all: 'AniLibria + Jut.su', anilibria: 'AniLibria', jutsu: 'Jut.su', tmdb: 'TMDB' }, 'all', 'Источник аниме', 'Откуда брать аниме для подборок');
+        Lampa.SettingsApi.addParam({
+            component: P,
+            param: { name: P + '_al_api', type: 'input', values: '', placeholder: AL_DEFAULT, 'default': AL_DEFAULT },
+            field: { name: 'API AniLibria', description: 'Адрес API зеркала (по умолчанию ' + AL_DEFAULT + ')' },
+            onChange: resetCache
+        });
+        Lampa.SettingsApi.addParam({
+            component: P,
+            param: { name: P + '_al_site', type: 'input', values: '', placeholder: AL_SITE_DEFAULT, 'default': AL_SITE_DEFAULT },
+            field: { name: 'Сайт AniLibria', description: 'Зеркало для кнопки «На сайте» (по умолчанию ' + AL_SITE_DEFAULT + ')' },
+            onChange: function () { }
+        });
+        Lampa.SettingsApi.addParam({
+            component: P,
+            param: { name: P + '_cors', type: 'input', values: '', placeholder: 'https://proxy/?url={url}', 'default': '' },
+            field: { name: 'CORS-прокси для Jut.su', description: 'Нужен не на Android (webOS, Tizen, браузер). Адрес-префикс или шаблон с {url}' },
+            onChange: resetCache
+        });
+        trig('because', true, '«Потому что вы смотрели…»', 'Подборки по конкретным тайтлам из вашей истории');
+        sel('min_rating', { '0': 'Любой', '5': '5+', '6': '6+', '6.5': '6.5+', '7': '7+' }, '6', 'Минимальный рейтинг', 'Отсекать слабые тайтлы (если голосов достаточно)');
+        sel('seeds', { '6': '6 (быстрее)', '10': '10', '15': '15', '20': '20 (точнее)' }, '10', 'Глубина анализа', 'Сколько тайтлов из вашей истории учитывать');
+        btn('refresh', 'Обновить рекомендации', 'Пересчитать подборки заново', function () { resetCache(); cache = {}; textCache = {}; noty('Рекомендации будут пересчитаны'); });
+        btn('clear_block', 'Очистить «Не рекомендовать»', 'Вернуть все скрытые тайтлы', function () { sset('block', []); resetCache(); noty('Список очищен'); });
+        btn('clear_resolve', 'Очистить кэш аниме', 'Заново сопоставить тайтлы AniLibria / Jut.su с TMDB', function () { resolved = {}; sset('resolve', {}); textCache = {}; resetCache(); noty('Кэш аниме очищен'); });
+        btn('clear_log', 'Очистить историю плагина', 'Сбросить лог открытых карточек', function () { sset('log', []); resetCache(); noty('История плагина очищена'); });
+    }
+
+    function addStyle() {
+        var css = '.' + P + '-btn svg{width:1.6em;height:1.6em;}';
+        $('head').append('<style id="' + P + '-style">' + css + '</style>');
+    }
+
+    function start() {
+        if (window.__smartrec_started) return;
+        window.__smartrec_started = true;
+
+        if (!Lampa.InteractionMain || !Lampa.InteractionCategory) {
+            console.log('SmartRec', 'Эта версия Lampa слишком старая (нет InteractionMain/InteractionCategory)');
+            noty('SmartRec: обновите Lampa до свежей версии');
+            return;
+        }
+
+        Lampa.Component.add(P + '_main', MainComponent);
+        Lampa.Component.add(P + '_list', ListComponent);
+
+        addStyle();
+        addSettings();
+        if (flag('menu', true)) addMenu();
+        listenFull();
+
+        console.log('SmartRec', 'loaded', VERSION);
+    }
+
+    // Экспорт для отладки из консоли
+    window.SmartRec = {
+        version: VERSION,
+        open: openMain,
+        search: openSearch,
+        reset: resetCache,
+        _buildMain: buildMain,
+        _buildSimilar: buildSimilar,
+        _buildDiscover: buildDiscover,
+        _loadList: loadList,
+        _parseJut: parseJut,
+        _cleanTitle: cleanTitle,
+        _hasSeason: hasSeason
+    };
+
+    if (window.appready) start();
+    else if (window.Lampa && Lampa.Listener) {
+        Lampa.Listener.follow('app', function (e) { if (e.type === 'ready') start(); });
+    }
+})();
