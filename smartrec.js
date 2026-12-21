@@ -1,7 +1,7 @@
 /*!
  * SmartRec — умные рекомендации для Lampa
  * Фильмы · Сериалы · Аниме · Умный поиск · «Похожее» в карточке
- * Версия 1.2.0
+ * Версия 1.2.1
  *
  * Источник данных: TMDB (через встроенный в Lampa прокси/ключ).
  * Сигналы вкуса: «Нравится», «Смотрю», «Просмотрено», «Закладки», «Позже»,
@@ -14,13 +14,14 @@
     window.__smartrec_loaded = true;
 
     var P = 'smartrec';
-    var VERSION = '1.2.0';
+    var VERSION = '1.2.1';
     var FALLBACK_KEY = '4ef0d7355d9ffb5151e987764708ce96';
     var CACHE_TTL = 30 * 60 * 1000;
     var PAGE = 20;
 
     var ICON = '<svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M12 2.5l2.9 6.1 6.6.8-4.9 4.6 1.3 6.6L12 17.3l-5.9 3.3 1.3-6.6-4.9-4.6 6.6-.8L12 2.5z" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>';
     var ICON_LINK = '<svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M14 4h6v6M20 4l-9 9" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
+    var ICON_PLAY = '<svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><circle cx="12" cy="12" r="9.5" stroke="currentColor" stroke-width="2"/><path d="M10 8l6 4-6 4V8z" fill="currentColor"/></svg>';
     var ICON_SEARCH = '<svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><circle cx="10.5" cy="10.5" r="6.5" stroke="currentColor" stroke-width="2"/><path d="M15.5 15.5L21 21" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M8 10.5h5M10.5 8v5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
 
     // ------------------------------------------------------------------
@@ -883,11 +884,11 @@
         });
     }
 
-    function alOpen(id, movie, ctrl) {
+    function alOpen(id, movie, ctrl, type) {
         alFetch('anime/releases/' + encodeURIComponent(id), function (rel) {
             var list = alPlaylist(rel, movie);
             if (!list.length) return noty('На AniLibria нет серий для просмотра');
-            if (list.length === 1) return alPlay(list, 0, ctrl);
+            if (list.length === 1 && !type) return alPlay(list, 0, ctrl);
             var last = 0;
             list.forEach(function (e, i) { if (e.timeline && e.timeline.percent) last = e.timeline.percent > 90 ? Math.min(i + 1, list.length - 1) : i; });
             Lampa.Select.show({
@@ -895,11 +896,30 @@
                 items: list.map(function (e, i) {
                     var p = e.timeline && Math.round(e.timeline.percent);
                     return { title: e.title, subtitle: p ? 'Просмотрено ' + p + '%' : '', index: i, selected: i === last };
-                }),
+                }).concat(type ? [{ title: 'Другие сезоны', subtitle: 'Поиск на AniLibria', find: true }] : []),
                 onBack: function () { Lampa.Controller.toggle(ctrl); },
-                onSelect: function (a) { alPlay(list, a.index, ctrl); }
+                onSelect: function (a) {
+                    if (!a.find) return alPlay(list, a.index, ctrl);
+                    Lampa.Controller.toggle(ctrl);
+                    alFind(movie, type, ctrl);
+                }
             });
         });
+    }
+
+    // Пункт AniLibria в штатном списке «Смотреть» → «Источник»:
+    // Lampa собирает его из кнопок внутри скрытого .buttons--container
+    function addSource(render, movie, type) {
+        var box = render.find('.buttons--container');
+        var alias = (linksMap()[type + '_' + movie.id] || {}).a;
+        if (!box.length || box.find('.' + P + '-source').length || !(alias || isAnime(movie))) return;
+        var btn = $('<div class="full-start__button selector view--online ' + P + '-source" data-subtitle="Серии в плеере, без браузера">' + ICON_PLAY + '<span>AniLibria</span></div>');
+        btn.on('hover:enter', function () {
+            Lampa.Controller.toggle('content');
+            if (alias) alOpen(alias, movie, 'content', type);
+            else alFind(movie, type, 'content');
+        });
+        box.prepend(btn);
     }
 
     function alPlaylist(rel, movie) {
@@ -1546,6 +1566,8 @@
                 var box = render.find('.full-start-new__buttons');
                 if (!box.length) box = render.find('.full-start__buttons');
                 if (!box.length || box.find('.' + P + '-btn').length) return;
+
+                if (flag('site_button', true)) addSource(render, movie, type);
 
                 if (flag('full_button', true)) {
                     var btn = $('<div class="full-start__button selector ' + P + '-btn">' + ICON + '<span>Похожее</span></div>');
