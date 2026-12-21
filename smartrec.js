@@ -14,7 +14,7 @@
     window.__smartrec_loaded = true;
 
     var P = 'smartrec';
-    var VERSION = '1.2.1';
+    var VERSION = '1.3.0';
     var FALLBACK_KEY = '4ef0d7355d9ffb5151e987764708ce96';
     var CACHE_TTL = 30 * 60 * 1000;
     var PAGE = 20;
@@ -1464,12 +1464,220 @@
         });
     }
 
+    // ---------------------------------------------------------------------------
+    // Пометки «Смотрели» и «Открывали» на карточках и сериях
+    // ---------------------------------------------------------------------------
+    function createMarks(pid) {
+      var KEY = pid + '_marks';
+      var LIMIT = 500;
+      var cls = pid.replace(/_/g, '-');
+      var all = null;
+      var bound = {};
+      var saveTimer = null;
+      var drawTimer = null;
+
+      function load() {
+        if (!all) {
+          all = Lampa.Storage.get(KEY, '{}');
+          if (!all || typeof all !== 'object' || all instanceof Array) all = {};
+        }
+        return all;
+      }
+
+      function stamp(e) { return Math.max(e.o || 0, e.p || 0); }
+
+      function save() {
+        clearTimeout(saveTimer);
+        saveTimer = null;
+        var map = load(), ids = [];
+        for (var id in map) if (map.hasOwnProperty(id)) ids.push(id);
+        if (ids.length > LIMIT) {
+          ids.sort(function (a, b) { return stamp(map[b]) - stamp(map[a]); });
+          for (var i = LIMIT; i < ids.length; i++) delete map[ids[i]];
+        }
+        Lampa.Storage.set(KEY, map);
+        redraw();
+      }
+
+      function entry(id) {
+        var map = load();
+        if (!map.hasOwnProperty(id)) map[id] = {};
+        return map[id];
+      }
+
+      function percent(hash) {
+        if (!hash || !Lampa.Timeline || typeof Lampa.Timeline.view !== 'function') return 0;
+        var view = Lampa.Timeline.view(hash);
+        return view && view.percent ? Math.min(100, Math.max(0, Math.round(view.percent))) : 0;
+      }
+
+      function safe(s) {
+        return String(s === null || s === undefined ? '' : s).replace(/[<>"'\x26]/g, function (c) { return '\x26#' + c.charCodeAt(0) + ';'; });
+      }
+
+      function cardInner(id) {
+        var map = load();
+        var e = map.hasOwnProperty(id) ? map[id] : null;
+        if (!e) return '';
+        if (!e.h) return '<b>Открывали</b>';
+        var p = percent(e.h);
+        return '<b class="on">' + (p >= 90 ? 'Просмотрено' : p > 0 ? 'Смотрели ' + p + '%' : 'Начинали') + '</b>' +
+          (e.l ? '<span>' + safe(e.l) + '</span>' : '') +
+          (p > 0 ? '<i style="width:' + p + '%"></i>' : '');
+      }
+
+      function rowInner(id, hash) {
+        var map = load();
+        var e = map.hasOwnProperty(id) ? map[id] : {};
+        var p = percent(hash);
+        if (p >= 90) return 'Просмотрено';
+        if (e.l && String(e.h) === String(hash)) return 'Вы остановились здесь' + (p > 0 ? ' — ' + p + '%' : '');
+        if (p > 0) return 'Смотрели ' + p + '%';
+        return e.e && e.e.indexOf(String(hash)) !== -1 ? 'Открывали' : '';
+      }
+
+      function draw() {
+        drawTimer = null;
+        // Неактивные экраны Lampa держит вне документа
+        var layers = [document];
+        if (Lampa.Activity && typeof Lampa.Activity.renderLayers === 'function') {
+          layers = layers.concat(Lampa.Activity.renderLayers());
+        }
+        for (var i = 0; i < layers.length; i++) {
+          $(layers[i]).find('.' + cls + '-mark').each(function () {
+            var html = cardInner(this.getAttribute('data-mark'));
+            if (this.__mark !== html) { this.__mark = html; this.innerHTML = html; }
+          });
+          $(layers[i]).find('.' + cls + '-rowmark').each(function () {
+            var text = rowInner(this.getAttribute('data-mark'), this.getAttribute('data-hash'));
+            if (this.textContent !== text) this.textContent = text;
+          });
+        }
+      }
+
+      function redraw() { if (!drawTimer) drawTimer = setTimeout(draw, 60); }
+
+      function played(id, hash, label) {
+        if (!id) return;
+        var e = entry(id);
+        hash = String(hash || '');
+        e.p = new Date().getTime();
+        e.h = hash || e.h || '0';
+        e.l = label || '';
+        delete e.i;
+        if (hash) {
+          if (!e.e) e.e = [];
+          if (e.e.indexOf(hash) === -1) e.e.push(hash);
+          if (e.e.length > 300) e.e.shift();
+        }
+        save();
+      }
+
+      function onPlayer(e) {
+        var data = e && e.data ? e.data : e;
+        var hash = data && data.timeline && data.timeline.hash;
+        var b = hash && bound.hasOwnProperty(String(hash)) ? bound[String(hash)] : null;
+        if (b) played(b.id, hash, b.label);
+      }
+
+      function listen() {
+        $('head').append('<style>' +
+          '.' + cls + '-mark{position:absolute;left:0;right:0;bottom:0;padding:.45em .55em .5em;background:rgba(0,0,0,.82);color:#fff;font-size:.85em;line-height:1.25;text-align:left;z-index:2;}' +
+          '.' + cls + '-mark:empty,.' + cls + '-rowmark:empty{display:none;}' +
+          '.' + cls + '-mark b{display:block;font-weight:600;opacity:.85;}' +
+          '.' + cls + '-mark b.on{color:#ffa726;opacity:1;}' +
+          '.' + cls + '-mark span{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}' +
+          '.' + cls + '-mark i{position:absolute;left:0;bottom:0;height:.25em;background:#ffa726;}' +
+          '.' + cls + '-rowmark{margin-top:.25em;font-size:.9em;font-weight:600;color:#ffa726;}' +
+          '.focus .' + cls + '-rowmark{color:#b34700;}' +
+          '</style>');
+        if (Lampa.Player && Lampa.Player.listener) {
+          Lampa.Player.listener.follow('create', onPlayer);
+          Lampa.Player.listener.follow('start', onPlayer);
+          Lampa.Player.listener.follow('external', onPlayer);
+        }
+        Lampa.Listener.follow('state:changed', function (e) { if (e && e.target === 'timeline') redraw(); });
+        Lampa.Listener.follow('activity', redraw);
+      }
+
+      return {
+        listen: listen,
+        played: played,
+        // Номер из адреса страницы: не зависит от зеркала сайта
+        key: function (url) {
+          var path = String(url || '').replace(/^(https?:)?\/\/[^\/]+/i, '').split(/[?#]/)[0];
+          var num = path.match(/\/(\d+)-[^\/]*$/);
+          return num ? num[1] : path;
+        },
+        opened: function (id) {
+          if (!id) return;
+          entry(id).o = new Date().getTime();
+          save();
+        },
+        // Связывает серию с карточкой, чтобы узнать её при запуске плеера
+        bind: function (id, hash, label) {
+          if (!id || !hash) return;
+          bound[String(hash)] = { id: id, label: label || '' };
+          var e = load().hasOwnProperty(id) ? all[id] : null;
+          if (percent(hash) > 0 && (!e || !e.h || e.i)) {
+            // Просмотр начался до появления пометок
+            e = entry(id);
+            e.h = String(hash);
+            e.l = label || '';
+            e.i = 1;
+            if (!e.p) e.p = new Date().getTime();
+            if (!saveTimer) saveTimer = setTimeout(save, 50);
+          }
+        },
+        cardHtml: function (id) { return id ? '<div class="' + cls + '-mark" data-mark="' + safe(id) + '">' + cardInner(id) + '</div>' : ''; },
+        rowHtml: function (id, hash) {
+          return id ? '<div class="' + cls + '-rowmark" data-mark="' + safe(id) + '" data-hash="' + safe(hash) + '">' + safe(rowInner(id, hash)) + '</div>' : '';
+        }
+      };
+    }
+
+    var marks = createMarks(P);
+
+    function markCards(comp) {
+        var box = comp.render();
+        var root = box && box.jquery ? box[0] : box;
+        var timer = null;
+        function run() {
+            timer = null;
+            $(root).find('.card').each(function () {
+                var c = this.card_data;
+                var view = $(this).find('.card__view');
+                if (!c || !c.id || !view.length || view.find('.' + P + '-mark').length) return;
+                view.append(marks.cardHtml(keyOf(c)));
+            });
+        }
+        if (!root || !window.MutationObserver) return;
+        // Lampa добавляет карточки постепенно, по мере прокрутки
+        var watch = new MutationObserver(function () { if (!timer) timer = setTimeout(run, 80); });
+        watch.observe(root, { childList: true, subtree: true });
+        var destroy = comp.destroy;
+        comp.destroy = function () { watch.disconnect(); clearTimeout(timer); return destroy.apply(this, arguments); };
+        run();
+    }
+
+    // Запуск видео из карточки фильма любым источником
+    function markPlayed(e) {
+        var data = e && e.data ? e.data : e;
+        var act = Lampa.Activity.active() || {};
+        var movie = (data && data.card) || act.movie || act.card;
+        if (!movie || !movie.id) return;
+        var src = act.source || movie.source;
+        if (src && src !== 'tmdb' && src !== 'cub') return;
+        marks.played(keyOf(movie), data && data.timeline && data.timeline.hash, '');
+    }
+
     function MainComponent(object) {
         var comp = new Lampa.InteractionMain(object);
 
         comp.create = function () {
             var self = this;
             this.activity.loader(true);
+            markCards(comp);
             buildMain(function (lines) {
                 if (lines.length) {
                     self.build(lines);
@@ -1495,6 +1703,7 @@
 
         comp.create = function () {
             this.activity.loader(true);
+            markCards(comp);
             loadList(object, 1, this.build.bind(this), this.empty.bind(this));
             return this.render();
         };
@@ -1559,7 +1768,10 @@
             var type = (e.object && (e.object.method === 'tv' || e.object.method === 'movie')) ? e.object.method : mediaType(movie);
 
             var src = e.object && e.object.source;
-            if (!src || src === 'tmdb' || src === 'cub') logView(movie, type);
+            if (!src || src === 'tmdb' || src === 'cub') {
+                logView(movie, type);
+                marks.opened(type + '_' + movie.id);
+            }
 
             try {
                 var render = e.object.activity.render();
@@ -1688,6 +1900,10 @@
         Lampa.Component.add(P + '_list', ListComponent);
 
         addStyle();
+        marks.listen();
+        // Рейтинг карточки остаётся поверх пометки
+        $('head').append('<style>.' + P + '-mark ~ .card__vote,.card__view .card__vote{z-index:3;}.' + P + '-mark{padding-right:3.4em;}</style>');
+        if (Lampa.Player && Lampa.Player.listener) Lampa.Player.listener.follow('create', markPlayed);
         addSettings();
         if (flag('menu', true)) addMenu();
         listenFull();
