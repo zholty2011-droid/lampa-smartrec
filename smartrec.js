@@ -14,7 +14,7 @@
     window.__smartrec_loaded = true;
 
     var P = 'smartrec';
-    var VERSION = '1.4.0';
+    var VERSION = '1.5.0';
     var FALLBACK_KEY = '4ef0d7355d9ffb5151e987764708ce96';
     var CACHE_TTL = 30 * 60 * 1000;
     var PAGE = 20;
@@ -1102,6 +1102,13 @@
                 return !sitePool || kindOf(c) !== 'anime' || !!sitePool[keyOf(c)];
             }
 
+            // Что недавно открывали: первым рядом
+            var hist = getLog().slice(0, 40).map(function (l) { return decorate(logToCard(l)); });
+            if (hist.length) {
+                lists.history = hist;
+                lines.push({ title: 'История: вы открывали', results: hist.slice(0, PAGE), url: P + '_history', smartrec: { mode: 'list', id: 'history' } });
+            }
+
             if (!profile.empty) {
                 var allRaw = aggregate(seedRes, profile, excl);
                 var all = allRaw.filter(animeOk);
@@ -1485,7 +1492,7 @@
         return all;
       }
 
-      function stamp(e) { return Math.max(e.o || 0, e.p || 0); }
+      function stamp(e) { return Math.max(e.o || 0, e.p || 0, e.w || 0); }
 
       function save() {
         clearTimeout(saveTimer);
@@ -1522,6 +1529,7 @@
         var e = map.hasOwnProperty(id) ? map[id] : null;
         if (!e) return '';
         if (e.x) return '<b class="no">Не нравится</b>';
+        if (e.w) return '<b class="on">Просмотрено</b>' + (e.l ? '<span>' + safe(e.l) + '</span>' : '');
         if (!e.h) return '<b>Открывали</b>';
         var p = percent(e.h);
         return '<b class="on">' + (p >= 90 ? 'Просмотрено' : p > 0 ? 'Смотрели ' + p + '%' : 'Начинали') + '</b>' +
@@ -1633,6 +1641,51 @@
             if (!saveTimer) saveTimer = setTimeout(save, 50);
           }
         },
+        // Отметка «Просмотрено» вручную
+        isWatched: function (id) {
+          var map = load();
+          return !!(id && map.hasOwnProperty(id) && map[id].w);
+        },
+        setWatched: function (id, on) {
+          if (!id) return;
+          var e = entry(id);
+          if (on) {
+            e.w = new Date().getTime();
+            if (!e.o) e.o = e.w;
+          } else delete e.w;
+          save();
+        },
+        // Данные карточки для истории, рекомендаций и проверки новых серий
+        remember: function (id, card) {
+          if (!id || !card) return;
+          var e = entry(id), c = e.c || {};
+          for (var k in card) if (card.hasOwnProperty(k) && card[k] !== undefined) c[k] = card[k];
+          e.c = c;
+          save();
+        },
+        card: function (id) {
+          var map = load();
+          return id && map.hasOwnProperty(id) && map[id].c ? map[id].c : null;
+        },
+        history: function () {
+          var map = load(), list = [];
+          for (var id in map) {
+            if (!map.hasOwnProperty(id)) continue;
+            var e = map[id];
+            if (!e.c || e.x) continue;
+            list.push({ id: id, card: e.c, time: stamp(e), watched: !!(e.w || e.h), entry: e });
+          }
+          list.sort(function (a, b) { return b.time - a.time; });
+          return list;
+        },
+        clearHistory: function () {
+          var map = load();
+          for (var id in map) {
+            if (!map.hasOwnProperty(id) || map[id].x) continue;
+            delete map[id];
+          }
+          save();
+        },
         disliked: function (id) {
           var map = load();
           return !!(id && map.hasOwnProperty(id) && map[id].x);
@@ -1653,14 +1706,24 @@
           return list;
         },
         // Меню по долгому нажатию на карточку
-        menu: function (id, title, after) {
-          var self = this, off = this.disliked(id);
+        menu: function (id, title, after, card) {
+          var self = this, off = this.disliked(id), seen = this.isWatched(id);
           Lampa.Select.show({
             title: title || 'Карточка',
-            items: [{ title: off ? 'Вернуть в каталог' : 'Не нравится', subtitle: off ? 'Снова показывать в каталоге' : 'Больше не показывать в каталоге' }],
-            onSelect: function () {
-              self.dislike(id, title, !off);
+            items: [
+              { title: seen ? 'Снять отметку «Просмотрено»' : 'Отметить просмотренным', act: 'watched' },
+              { title: off ? 'Вернуть в каталог' : 'Не нравится', subtitle: off ? 'Снова показывать в каталоге' : 'Больше не показывать в каталоге', act: 'dislike' }
+            ],
+            onSelect: function (it) {
               Lampa.Controller.toggle('content');
+              if (it.act === 'watched') {
+                if (card) self.remember(id, card);
+                self.setWatched(id, !seen);
+                Lampa.Noty.show(seen ? 'Отметка снята' : 'Отмечено как просмотренное');
+                if (after) after(false);
+                return;
+              }
+              self.dislike(id, title, !off);
               Lampa.Noty.show(off ? 'Возвращено в каталог' : 'Скрыто из каталога. Вернуть можно кнопкой «Скрытые»');
               if (after) after(!off);
             },
@@ -1691,6 +1754,86 @@
     }
 
     var marks = createMarks(P);
+
+    // «Просмотрено»: пометка на карточке и список Lampa «Просмотрено» (учитывается в рекомендациях)
+    function toggleWatched(card) {
+        if (!card || !card.id) return false;
+        var key = keyOf(card), on = !marks.isWatched(key);
+        marks.setWatched(key, on);
+        try {
+            if (Lampa.Favorite) {
+                if (on) Lampa.Favorite.add('viewed', card);
+                else Lampa.Favorite.remove('viewed', card);
+            }
+        } catch (e) { }
+        resetCache();
+        noty(on ? '«' + titleOf(card) + '» отмечено как просмотренное' : 'Отметка «Просмотрено» снята');
+        return on;
+    }
+
+    // Уведомление о новой серии или сезоне: всплывает и остаётся в колокольчике Lampa
+    function smartrecNotify(key, title, text, poster, extra) {
+      try { Lampa.Noty.show(title + ': ' + text); } catch (e) {}
+      if (!Lampa.Notice || typeof Lampa.Notice.pushNotice !== 'function') return;
+      var n = { id: 'smartrec_' + key, from: 'lampa', title: title, text: text, time: new Date().getTime() };
+      if (poster) n.poster = poster;
+      if (extra) for (var k in extra) if (extra.hasOwnProperty(k)) n[k] = extra[k];
+      try { Lampa.Notice.pushNotice('lampa', n, function () {}, function () {}); } catch (e2) {}
+    }
+
+    // Проверка новинок не чаще раза в 4 часа
+    function smartrecCheckDue(key) {
+      var last = parseInt(Lampa.Storage.get(key, '0'), 10) || 0;
+      var now = new Date().getTime();
+      if (now - last < 4 * 3600 * 1000) return false;
+      Lampa.Storage.set(key, String(now));
+      return true;
+    }
+
+    // Новые сезоны и серии у сериалов, которые смотрели или добавили в закладки
+    function checkUpdates() {
+        if (!smartrecCheckDue('smartrec_updates_check')) return;
+        var seen = {}, list = [];
+        function add(card) {
+            if (!card || !card.id || mediaType(card) !== 'tv' || seen[card.id] || list.length >= 20) return;
+            seen[card.id] = 1;
+            list.push(card);
+        }
+        marks.history().forEach(function (h) {
+            var m = String(h.id).match(/^tv_(\d+)$/);
+            if (m && h.watched) add({ id: parseInt(m[1], 10), name: (h.card && h.card.name) || '', media_type: 'tv' });
+        });
+        ['look', 'continued', 'book', 'like', 'history'].forEach(function (t) { favList(t).slice(0, 30).forEach(add); });
+        getLog().forEach(function (l) { if (l.type === 'tv') add(logToCard(l)); });
+
+        var state = sget('seasons', {});
+        if (!state || typeof state !== 'object' || Array.isArray(state)) state = {};
+        var i = 0;
+        function next() {
+            if (i >= list.length) { sset('seasons', state); return; }
+            var c = list[i++];
+            tmdb('tv/' + c.id, {}, function (tv) {
+                if (tv && tv.id) {
+                    var ns = parseInt(tv.number_of_seasons, 10) || 0;
+                    var last = tv.last_episode_to_air || null;
+                    var le = last ? last.season_number + '-' + last.episode_number : '';
+                    var old = state[tv.id];
+                    var card = { id: tv.id, name: tv.name, original_name: tv.original_name, poster_path: tv.poster_path,
+                        first_air_date: tv.first_air_date, number_of_seasons: ns, source: 'tmdb' };
+                    var poster = tv.poster_path ? Lampa.TMDB.image('t/p/w300' + tv.poster_path) : '';
+                    if (old && old.ns && ns > old.ns) {
+                        smartrecNotify(tv.id + '_s' + ns, tv.name, 'Вышел ' + ns + ' сезон', poster, { card: card, method: 'tv' });
+                    } else if (old && old.le && le && le !== old.le) {
+                        smartrecNotify(tv.id + '_e' + le, tv.name, 'Вышла новая серия: ' + last.season_number + ' сезон, ' + last.episode_number + ' серия', poster, { card: card, method: 'tv' });
+                    }
+                    state[tv.id] = { ns: ns, le: le };
+                }
+                setTimeout(next, 300);
+            });
+        }
+        next();
+    }
+
 
     function markCards(comp) {
         var box = comp.render();
@@ -1744,6 +1887,20 @@
         if (Array.isArray(Lampa.Manifest.plugins)) Lampa.Manifest.plugins.push(item);
         else if (Lampa.Manifest.plugins && typeof Lampa.Manifest.plugins === 'object') Lampa.Manifest.plugins = [Lampa.Manifest.plugins, item];
         else Lampa.Manifest.plugins = item;
+    }
+
+    // Пункт «Просмотрено» в меню карточки Lampa
+    function addWatchedMenu() {
+        var item = {
+            type: 'video',
+            version: VERSION,
+            name: 'Просмотрено (SmartRec)',
+            subtitle: 'Отметить просмотренным. Повторно — снять отметку',
+            onContextMenu: function () { return { name: 'Просмотрено (SmartRec)', description: '' }; },
+            onContextLauch: function (card) { toggleWatched(card); }
+        };
+        if (!Lampa.Manifest) return;
+        if (Array.isArray(Lampa.Manifest.plugins)) Lampa.Manifest.plugins.push(item);
     }
 
     function MainComponent(object) {
@@ -1804,6 +1961,7 @@
             items: [
                 { title: 'Похожие тайтлы', subtitle: 'Рекомендации TMDB + совпадение жанров + ваш вкус', act: 'similar' },
                 { title: anime ? 'Лучшее аниме этих жанров' : 'Лучшее в этих жанрах', act: 'genre' },
+                { title: marks.isWatched(type + '_' + movie.id) ? 'Снять отметку «Просмотрено»' : 'Отметить просмотренным', act: 'watched' },
                 { title: blocked ? 'Вернуть в рекомендации' : 'Не нравится', subtitle: blocked ? '' : 'Больше не показывать в рекомендациях', act: 'block' },
                 { title: 'Все мои рекомендации', act: 'main' }
             ],
@@ -1824,6 +1982,13 @@
                     if (anime) params.with_original_language = 'ja';
                     var names = (movie.genres || []).filter(function (x) { return pick.indexOf(x.id) >= 0; }).map(function (x) { return x.name; });
                     openList('Лучшее: ' + (names.join(', ') || 'жанр'), { mode: 'discover', path: 'discover/' + type, params: params });
+                }
+                else if (a.act === 'watched') {
+                    var wc = extend({}, movie);
+                    if (type === 'tv' && !wc.name) wc.name = titleOf(movie);
+                    wc.media_type = type;
+                    toggleWatched(wc);
+                    setTimeout(function () { Lampa.Controller.toggle(ctrl); }, 10);
                 }
                 else if (a.act === 'block') {
                     var now = toggleBlock(movie, type);
@@ -1846,6 +2011,7 @@
             if (!src || src === 'tmdb' || src === 'cub') {
                 logView(movie, type);
                 marks.opened(type + '_' + movie.id);
+                marks.remember(type + '_' + movie.id, { id: movie.id, name: type === 'tv' ? titleOf(movie) : undefined, title: type === 'movie' ? titleOf(movie) : undefined, poster_path: movie.poster_path });
             }
 
             try {
@@ -1983,6 +2149,8 @@
         if (flag('menu', true)) addMenu();
         listenFull();
         addDislikeMenu();
+        addWatchedMenu();
+        setTimeout(checkUpdates, 25000);
 
         console.log('SmartRec', 'loaded', VERSION);
     }
