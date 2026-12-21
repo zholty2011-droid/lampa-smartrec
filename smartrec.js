@@ -14,7 +14,7 @@
     window.__smartrec_loaded = true;
 
     var P = 'smartrec';
-    var VERSION = '1.3.0';
+    var VERSION = '1.4.0';
     var FALLBACK_KEY = '4ef0d7355d9ffb5151e987764708ce96';
     var CACHE_TTL = 30 * 60 * 1000;
     var PAGE = 20;
@@ -275,6 +275,7 @@
         if (list.length > 300) list.length = 300;
         sset('block', list);
         resetCache();
+        marks.dislike(k, titleOf(movie), !was);
         return !was;
     }
 
@@ -1492,7 +1493,8 @@
         var map = load(), ids = [];
         for (var id in map) if (map.hasOwnProperty(id)) ids.push(id);
         if (ids.length > LIMIT) {
-          ids.sort(function (a, b) { return stamp(map[b]) - stamp(map[a]); });
+          // Скрытые карточки не удаляются при чистке старых пометок
+          ids.sort(function (a, b) { return (map[b].x ? 1 : 0) - (map[a].x ? 1 : 0) || stamp(map[b]) - stamp(map[a]); });
           for (var i = LIMIT; i < ids.length; i++) delete map[ids[i]];
         }
         Lampa.Storage.set(KEY, map);
@@ -1519,6 +1521,7 @@
         var map = load();
         var e = map.hasOwnProperty(id) ? map[id] : null;
         if (!e) return '';
+        if (e.x) return '<b class="no">Не нравится</b>';
         if (!e.h) return '<b>Открывали</b>';
         var p = percent(e.h);
         return '<b class="on">' + (p >= 90 ? 'Просмотрено' : p > 0 ? 'Смотрели ' + p + '%' : 'Начинали') + '</b>' +
@@ -1586,6 +1589,7 @@
           '.' + cls + '-mark:empty,.' + cls + '-rowmark:empty{display:none;}' +
           '.' + cls + '-mark b{display:block;font-weight:600;opacity:.85;}' +
           '.' + cls + '-mark b.on{color:#ffa726;opacity:1;}' +
+          '.' + cls + '-mark b.no{color:#ff6b6b;opacity:1;}' +
           '.' + cls + '-mark span{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}' +
           '.' + cls + '-mark i{position:absolute;left:0;bottom:0;height:.25em;background:#ffa726;}' +
           '.' + cls + '-rowmark{margin-top:.25em;font-size:.9em;font-weight:600;color:#ffa726;}' +
@@ -1629,6 +1633,56 @@
             if (!saveTimer) saveTimer = setTimeout(save, 50);
           }
         },
+        disliked: function (id) {
+          var map = load();
+          return !!(id && map.hasOwnProperty(id) && map[id].x);
+        },
+        dislike: function (id, title, on) {
+          if (!id) return;
+          var e = entry(id);
+          if (on) {
+            e.x = new Date().getTime();
+            if (title) e.t = String(title);
+          } else delete e.x;
+          save();
+        },
+        hidden: function () {
+          var map = load(), list = [];
+          for (var id in map) if (map.hasOwnProperty(id) && map[id].x) list.push({ id: id, title: map[id].t || '', time: map[id].x });
+          list.sort(function (a, b) { return b.time - a.time; });
+          return list;
+        },
+        // Меню по долгому нажатию на карточку
+        menu: function (id, title, after) {
+          var self = this, off = this.disliked(id);
+          Lampa.Select.show({
+            title: title || 'Карточка',
+            items: [{ title: off ? 'Вернуть в каталог' : 'Не нравится', subtitle: off ? 'Снова показывать в каталоге' : 'Больше не показывать в каталоге' }],
+            onSelect: function () {
+              self.dislike(id, title, !off);
+              Lampa.Controller.toggle('content');
+              Lampa.Noty.show(off ? 'Возвращено в каталог' : 'Скрыто из каталога. Вернуть можно кнопкой «Скрытые»');
+              if (after) after(!off);
+            },
+            onBack: function () { Lampa.Controller.toggle('content'); }
+          });
+        },
+        hiddenMenu: function (after) {
+          var self = this, list = this.hidden(), items = [];
+          if (!list.length) return Lampa.Noty.show('Скрытых карточек нет');
+          for (var i = 0; i < list.length; i++) items.push({ title: list[i].title || 'Без названия', subtitle: 'Вернуть в каталог', id: list[i].id });
+          Lampa.Select.show({
+            title: 'Скрытые («Не нравится»)',
+            items: items,
+            onSelect: function (it) {
+              self.dislike(it.id, '', false);
+              Lampa.Controller.toggle('content');
+              Lampa.Noty.show('Возвращено в каталог');
+              if (after) after();
+            },
+            onBack: function () { Lampa.Controller.toggle('content'); }
+          });
+        },
         cardHtml: function (id) { return id ? '<div class="' + cls + '-mark" data-mark="' + safe(id) + '">' + cardInner(id) + '</div>' : ''; },
         rowHtml: function (id, hash) {
           return id ? '<div class="' + cls + '-rowmark" data-mark="' + safe(id) + '" data-hash="' + safe(hash) + '">' + safe(rowInner(id, hash)) + '</div>' : '';
@@ -1669,6 +1723,27 @@
         var src = act.source || movie.source;
         if (src && src !== 'tmdb' && src !== 'cub') return;
         marks.played(keyOf(movie), data && data.timeline && data.timeline.hash, '');
+    }
+
+    // Пункт «Не нравится» в меню карточки Lampa (долгое нажатие ОК)
+    function addDislikeMenu() {
+        var item = {
+            type: 'video',
+            version: VERSION,
+            name: 'Не нравится',
+            subtitle: 'Убрать из рекомендаций. Повторно — вернуть',
+            onContextMenu: function () { return { name: 'Не нравится', description: '' }; },
+            onContextLauch: function (card) {
+                if (!card || !card.id) return;
+                var type = mediaType(card);
+                var now = toggleBlock(card, type);
+                noty(now ? '«' + titleOf(card) + '» больше не будет в рекомендациях' : '«' + titleOf(card) + '» снова в рекомендациях');
+            }
+        };
+        if (!Lampa.Manifest) return;
+        if (Array.isArray(Lampa.Manifest.plugins)) Lampa.Manifest.plugins.push(item);
+        else if (Lampa.Manifest.plugins && typeof Lampa.Manifest.plugins === 'object') Lampa.Manifest.plugins = [Lampa.Manifest.plugins, item];
+        else Lampa.Manifest.plugins = item;
     }
 
     function MainComponent(object) {
@@ -1729,7 +1804,7 @@
             items: [
                 { title: 'Похожие тайтлы', subtitle: 'Рекомендации TMDB + совпадение жанров + ваш вкус', act: 'similar' },
                 { title: anime ? 'Лучшее аниме этих жанров' : 'Лучшее в этих жанрах', act: 'genre' },
-                { title: blocked ? 'Вернуть в рекомендации' : 'Не рекомендовать', subtitle: blocked ? '' : 'Скрыть и учесть как негативный сигнал', act: 'block' },
+                { title: blocked ? 'Вернуть в рекомендации' : 'Не нравится', subtitle: blocked ? '' : 'Больше не показывать в рекомендациях', act: 'block' },
                 { title: 'Все мои рекомендации', act: 'main' }
             ],
             onBack: function () { Lampa.Controller.toggle(ctrl); },
@@ -1876,7 +1951,7 @@
         sel('min_rating', { '0': 'Любой', '5': '5+', '6': '6+', '6.5': '6.5+', '7': '7+' }, '6', 'Минимальный рейтинг', 'Отсекать слабые тайтлы (если голосов достаточно)');
         sel('seeds', { '6': '6 (быстрее)', '10': '10', '15': '15', '20': '20 (точнее)' }, '10', 'Глубина анализа', 'Сколько тайтлов из вашей истории учитывать');
         btn('refresh', 'Обновить рекомендации', 'Пересчитать подборки заново', function () { resetCache(); cache = {}; textCache = {}; noty('Рекомендации будут пересчитаны'); });
-        btn('clear_block', 'Очистить «Не рекомендовать»', 'Вернуть все скрытые тайтлы', function () { sset('block', []); resetCache(); noty('Список очищен'); });
+        btn('clear_block', 'Очистить «Не нравится»', 'Вернуть все скрытые тайтлы', function () { getBlock().forEach(function (b) { marks.dislike(b.k, '', false); }); sset('block', []); resetCache(); noty('Список очищен'); });
         btn('clear_resolve', 'Очистить кэш аниме', 'Заново сопоставить тайтлы AniLibria / Jut.su с TMDB', function () { resolved = {}; sset('resolve', {}); textCache = {}; resetCache(); noty('Кэш аниме очищен'); });
         btn('clear_log', 'Очистить историю плагина', 'Сбросить лог открытых карточек', function () { sset('log', []); resetCache(); noty('История плагина очищена'); });
     }
@@ -1907,6 +1982,7 @@
         addSettings();
         if (flag('menu', true)) addMenu();
         listenFull();
+        addDislikeMenu();
 
         console.log('SmartRec', 'loaded', VERSION);
     }
