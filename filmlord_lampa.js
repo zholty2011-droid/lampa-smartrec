@@ -1,176 +1,505 @@
 /*
  * FilmLord for Lampa
- * Каталог FilmLord: фильмы, сериалы, мультфильмы, аниме, поиск и карточки.
- * Нативное воспроизведение запускается только при обнаружении прямого MP4/M3U8.
- * Версия 0.1.0
+ * Version: 0.2.1
+ * Catalog parser + FilmLord manifest + native playback for direct MP4/M3U8 only.
  */
 (function () {
     'use strict';
 
-    if (window.filmlord_lampa_plugin_ready) return;
-    window.filmlord_lampa_plugin_ready = true;
+    var KEY = 'filmlord_lampa_plugin_ready';
+    if (window[KEY]) return;
+    window[KEY] = true;
 
     var BASE = 'https://filmlord.tv';
-    var NAME = 'filmlord_lampa';
-    var CSS = '.fl-card{width:calc(16.66% - 1.2em);margin:.6em;vertical-align:top;display:inline-block;cursor:pointer}.fl-card__img{width:100%;height:auto;aspect-ratio:2/3;object-fit:cover;border-radius:.3em;background:#222}.fl-card__title{font-size:1.05em;line-height:1.25;margin-top:.4em;max-height:2.5em;overflow:hidden}.fl-card__meta{opacity:.65;font-size:.85em;margin-top:.2em}.fl-grid{padding:1em;display:flex;flex-wrap:wrap;align-content:flex-start}.fl-toolbar{padding:1em;display:flex;gap:.7em;flex-wrap:wrap}.fl-toolbar input{min-width:16em;max-width:34em;flex:1;background:rgba(127,127,127,.15);border:1px solid rgba(127,127,127,.3);border-radius:.3em;padding:.8em;color:inherit;font-size:1em}.fl-toolbar .selector{padding:.8em 1em}.fl-detail{padding:1.5em;display:flex;gap:1.5em;align-items:flex-start}.fl-detail__poster{width:22%;max-width:18em;border-radius:.4em}.fl-detail__body{flex:1;min-width:0}.fl-detail__desc{line-height:1.5;white-space:normal}.fl-detail__actions{display:flex;gap:.7em;flex-wrap:wrap;margin-top:1.2em}.fl-error{padding:2em;opacity:.8}@media(max-width:900px){.fl-card{width:calc(25% - 1.2em)}}@media(max-width:600px){.fl-card{width:calc(33.33% - 1.2em)}.fl-detail{display:block}.fl-detail__poster{width:42%;float:left;margin:0 1em 1em 0}}';
+    var LIST = 'filmlord_lampa_list';
+    var DETAIL = 'filmlord_lampa_detail';
 
-    function esc(s) { return String(s || '').replace(/[&<>"']/g, function (c) { return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); }
-    function abs(url) { if (!url) return ''; if (/^https?:\/\//i.test(url)) return url; if (url.indexOf('//') === 0) return 'https:' + url; return BASE + (url.charAt(0) === '/' ? '' : '/') + url; }
-    function clean(s) { return String(s || '').replace(/\s+/g, ' ').trim(); }
-    function parse(html) { return new DOMParser().parseFromString(html, 'text/html'); }
-    function get(url, ok, fail) {
-        var req = new Lampa.Reguest();
-        req.timeout(20000);
-        req.get(url, function (data) { ok(typeof data === 'string' ? data : (data && data.responseText) || ''); }, function (e) { if (fail) fail(e); });
-        return req;
+    var CSS = [
+        '.fl-toolbar{display:flex;flex-wrap:wrap;gap:.6em;padding:1em}',
+        '.fl-toolbar .selector{padding:.75em 1em}',
+        '.fl-search{min-width:15em;max-width:30em;flex:1;padding:.8em;border:1px solid rgba(127,127,127,.35);border-radius:.3em;background:rgba(127,127,127,.15);color:inherit;font-size:1em}',
+        '.fl-grid{display:flex;flex-wrap:wrap;align-content:flex-start;padding:.5em}',
+        '.fl-card{display:block;width:calc(16.66% - 1em);margin:.5em;cursor:pointer}',
+        '.fl-card__img{display:block;width:100%;aspect-ratio:2/3;object-fit:cover;border-radius:.35em;background:#222}',
+        '.fl-card__title{font-size:1em;line-height:1.25;margin-top:.4em;max-height:2.5em;overflow:hidden}',
+        '.fl-card__meta{font-size:.85em;opacity:.65;margin-top:.2em}',
+        '.fl-message{padding:2em;line-height:1.5;opacity:.85}',
+        '.fl-detail{display:flex;gap:1.5em;padding:1.5em;align-items:flex-start}',
+        '.fl-detail__poster{width:22%;max-width:18em;border-radius:.4em}',
+        '.fl-detail__body{flex:1;min-width:0}',
+        '.fl-detail__meta{white-space:pre-line;opacity:.8;line-height:1.5}',
+        '.fl-detail__desc{line-height:1.5;white-space:normal}',
+        '.fl-detail__actions{display:flex;flex-wrap:wrap;gap:.7em;margin-top:1.2em}',
+        '.fl-detail__actions .selector{padding:.8em 1em}',
+        '@media(max-width:900px){.fl-card{width:calc(25% - 1em)}}',
+        '@media(max-width:600px){.fl-card{width:calc(33.33% - 1em)}.fl-detail{display:block}.fl-detail__poster{width:42%;float:left;margin:0 1em 1em 0}}'
+    ].join('');
+
+    function clean(value) {
+        return String(value || '').replace(/\s+/g, ' ').trim();
     }
-    function requestUrl(object) {
-        if (object.search) return BASE + '/index.php?do=search&subaction=search&story=' + encodeURIComponent(object.search) + (object.page > 1 ? '&search_start=' + object.page : '');
-        var path = object.path || '/';
-        if (object.page && object.page > 1) path = path.replace(/\/$/, '') + '/page/' + object.page + '/';
-        return abs(path);
+
+    function absoluteUrl(value) {
+        if (!value) return '';
+        value = String(value).trim();
+        if (/^https?:\/\//i.test(value)) return value;
+        if (value.indexOf('//') === 0) return 'https:' + value;
+        return BASE + (value.charAt(0) === '/' ? '' : '/') + value;
     }
-    function extractCards(doc) {
-        var found = [], seen = {}, links = doc.querySelectorAll('a[href]');
-        for (var i = 0; i < links.length; i++) {
-            var a = links[i], href = abs(a.getAttribute('href'));
-            if (!/filmlord\.tv\//i.test(href) || !/\.html(?:$|[?#])/i.test(href)) continue;
-            var img = a.querySelector('img') || (a.parentNode && a.parentNode.querySelector ? a.parentNode.querySelector('img') : null);
-            if (!img) continue;
-            var title = clean(a.getAttribute('title') || img.getAttribute('alt') || a.textContent);
-            if (!title || seen[href]) continue;
-            var poster = abs(img.getAttribute('data-src') || img.getAttribute('data-original') || img.getAttribute('src'));
-            if (!poster) continue;
-            seen[href] = true;
-            var context = clean((a.parentNode && a.parentNode.parentNode ? a.parentNode.parentNode.textContent : a.parentNode.textContent));
-            var year = (context.match(/\b(19|20)\d{2}\b/) || [])[0] || '';
-            found.push({ title: title, url: href, poster: poster, year: year });
+
+    function parseHtml(html) {
+        return new DOMParser().parseFromString(String(html || ''), 'text/html');
+    }
+
+    function request(url, success, failure) {
+        var network = new Lampa.Reguest();
+        network.timeout(20000);
+        network.get(url, function (data) {
+            success(typeof data === 'string' ? data : (data && data.responseText) || '');
+        }, function (error) {
+            if (failure) failure(error);
+        });
+        return network;
+    }
+
+    function makeUrl(params) {
+        if (params.search) {
+            return BASE + '/index.php?do=search&subaction=search&story=' +
+                encodeURIComponent(params.search);
         }
-        return found;
+
+        var path = params.path || '/';
+        if (params.page && params.page > 1) {
+            path = path.replace(/\/$/, '') + '/page/' + params.page + '/';
+        }
+        return absoluteUrl(path);
     }
-    function textByLabel(doc, label) {
-        var all = doc.querySelectorAll('li, p, .short-info, .film-info, .full-text, .description');
-        for (var i = 0; i < all.length; i++) {
-            var t = clean(all[i].textContent);
-            if (t.toLowerCase().indexOf(label.toLowerCase()) === 0) return t;
+
+    function imageUrl(img) {
+        if (!img) return '';
+        var value = img.getAttribute('data-src') ||
+            img.getAttribute('data-original') ||
+            img.getAttribute('data-lazy-src') ||
+            img.getAttribute('src');
+
+        if (!value && img.getAttribute('srcset')) {
+            value = img.getAttribute('srcset').split(',')[0].trim().split(/\s+/)[0];
+        }
+        return absoluteUrl(value);
+    }
+
+    function extractCards(doc) {
+        var result = [];
+        var seen = {};
+        var links = doc.querySelectorAll('a[href]');
+
+        for (var i = 0; i < links.length; i++) {
+            var anchor = links[i];
+            var href = absoluteUrl(anchor.getAttribute('href'));
+
+            if (!/^https?:\/\/([a-z0-9-]+\.)?filmlord\.tv\//i.test(href)) continue;
+            if (!/\.html(?:$|[?#])/i.test(href) || seen[href]) continue;
+
+            var title = clean(anchor.getAttribute('title') || anchor.textContent);
+            if (!title || title.length > 180) continue;
+
+            var img = anchor.querySelector('img');
+
+            // FilmLord often puts the poster link and title link in separate anchors.
+            if (!img) {
+                for (var j = 0; j < links.length; j++) {
+                    if (absoluteUrl(links[j].getAttribute('href')) === href) {
+                        img = links[j].querySelector('img');
+                        if (img) break;
+                    }
+                }
+            }
+
+            // If anchors are different, find their nearest shared card container.
+            var node = anchor;
+            var depth = 0;
+            while (!img && node && node !== doc.body && depth < 8) {
+                node = node.parentElement;
+                depth++;
+                if (node && node.querySelector) img = node.querySelector('img');
+            }
+
+            var poster = imageUrl(img);
+            if (!poster || /\/(?:favicon|logo)(?:\.|\/)/i.test(poster)) continue;
+
+            var context = clean((node && node.textContent) || anchor.parentElement && anchor.parentElement.textContent);
+            var year = (context.match(/\b(?:19|20)\d{2}\b/) || [])[0] || '';
+            seen[href] = true;
+            result.push({ title: title, url: href, poster: poster, year: year });
+        }
+
+        return result;
+    }
+
+    function findLabel(doc, label) {
+        var nodes = doc.querySelectorAll('li, p, .short-info, .film-info');
+        for (var i = 0; i < nodes.length; i++) {
+            var value = clean(nodes[i].textContent);
+            if (value.toLowerCase().indexOf(label.toLowerCase()) === 0) return value;
         }
         return '';
     }
+
     function directSources(html, doc) {
-        var urls = [], re = /(?:https?:)?\/\/[^\s"'<>\\]+?\.(?:mp4|m3u8)(?:\?[^\s"'<>\\]*)?/ig, m;
-        while ((m = re.exec(html)) !== null) {
-            var u = abs(m[0].replace(/&amp;/g, '&'));
-            if (urls.indexOf(u) < 0) urls.push(u);
+        var source = String(html || '')
+            .replace(/\\\//g, '/')
+            .replace(/\\u0026/gi, '&')
+            .replace(/&amp;/gi, '&')
+            .replace(/\\x26/gi, '&');
+        var found = [];
+
+        function add(value) {
+            if (!value) return;
+            var url = absoluteUrl(String(value).replace(/[\\'"<>\s]+$/g, ''));
+            if (/\\.(?:mp4|m3u8)(?:[?#]|$)/i.test(url) && found.indexOf(url) < 0) {
+                found.push(url);
+            }
         }
-        var nodes = doc.querySelectorAll('video source[src], video[src], a[href]');
-        for (var i = 0; i < nodes.length; i++) {
-            var u2 = abs(nodes[i].getAttribute('src') || nodes[i].getAttribute('href'));
-            if (/\.(mp4|m3u8)(\?|$)/i.test(u2) && urls.indexOf(u2) < 0) urls.push(u2);
+
+        var regex = /(?:https?:)?\/\/[^\s"'<>\\]+?\.(?:mp4|m3u8)(?:\?[^\s"'<>\\]*)?/ig;
+        var match;
+        while ((match = regex.exec(source)) !== null) add(match[0]);
+
+        var keyed = /(?:file|src|source|url|hls|playlist)\s*[:=]\s*["']([^"']+\.(?:mp4|m3u8)(?:\?[^"']*)?)["']/ig;
+        while ((match = keyed.exec(source)) !== null) add(match[1]);
+
+        if (doc) {
+            var media = doc.querySelectorAll('video[src], video source[src], source[src], a[href]');
+            for (var i = 0; i < media.length; i++) {
+                add(media[i].getAttribute('src') || media[i].getAttribute('href'));
+            }
         }
-        return urls;
+
+        return found;
     }
 
-    function ListScreen(object) {
-        var self = this, scroll, req, alive = true, page = object.page || 1, cards = [];
-        var root = $('<div class="fl-screen"><div class="fl-toolbar"><input class="fl-search" type="text" placeholder="Поиск фильмов и сериалов"><div class="selector fl-do-search">Найти</div><div class="selector fl-movies">Фильмы</div><div class="selector fl-series">Сериалы</div><div class="selector fl-cartoons">Мультфильмы</div><div class="selector fl-anime">Аниме</div><div class="selector fl-latest">Главная</div><div class="selector fl-more">Следующая страница</div></div><div class="fl-grid"></div></div>');
+    function pushList(title, path, search) {
+        Lampa.Activity.push({
+            url: absoluteUrl(path || '/'),
+            title: title,
+            component: LIST,
+            path: path || '/',
+            search: search || '',
+            page: 1
+        });
+    }
+
+    function ListComponent(params) {
+        var self = this;
+        var network = new Lampa.Reguest();
+        var page = params.page || 1;
+        var root = $(
+            '<div class="fl-screen">' +
+                '<div class="fl-toolbar">' +
+                    '<input class="fl-search" type="text" placeholder="Поиск по FilmLord">' +
+                    '<div class="selector fl-do-search">Найти</div>' +
+                    '<div class="selector fl-movies">Фильмы</div>' +
+                    '<div class="selector fl-series">Сериалы</div>' +
+                    '<div class="selector fl-cartoons">Мультфильмы</div>' +
+                    '<div class="selector fl-anime">Аниме</div>' +
+                    '<div class="selector fl-home">Главная</div>' +
+                    '<div class="selector fl-more">Ещё</div>' +
+                '</div>' +
+                '<div class="fl-grid"></div>' +
+            '</div>'
+        );
         var grid = root.find('.fl-grid');
-        function openCard(card) { Lampa.Activity.push({url: card.url, title: card.title, component: NAME + '_detail', item: card, page: 1}); }
+        var scroll = new Lampa.Scroll({ mask: true, over: true });
+        var alive = false;
+
+        scroll.append(root);
+
+        function openItem(item) {
+            Lampa.Activity.push({
+                url: item.url,
+                title: item.title,
+                component: DETAIL,
+                item: item,
+                page: 1
+            });
+        }
+
         function draw(items, append) {
             if (!append) grid.empty();
-            if (!items.length && !append) grid.html('<div class="fl-error">Не удалось найти карточки. Возможно, сайт изменил разметку или заблокировал запрос.</div>');
+
+            if (!items.length && !append) {
+                grid.html('<div class="fl-message">FilmLord открылся, но список карточек не удалось распознать. Сайт мог изменить HTML-разметку или ограничить запрос из приложения.</div>');
+                return;
+            }
+
             items.forEach(function (item) {
-                var el = $('<div class="fl-card selector"><img class="fl-card__img" loading="lazy"><div class="fl-card__title"></div><div class="fl-card__meta"></div></div>');
-                el.find('img').attr('src', item.poster).attr('alt', item.title);
-                el.find('.fl-card__title').text(item.title);
-                el.find('.fl-card__meta').text(item.year || 'FilmLord');
-                el.on('hover:enter', function () { openCard(item); });
-                grid.append(el);
+                var card = $(
+                    '<div class="fl-card selector">' +
+                        '<img class="fl-card__img" loading="lazy">' +
+                        '<div class="fl-card__title"></div>' +
+                        '<div class="fl-card__meta"></div>' +
+                    '</div>'
+                );
+
+                card.find('img').attr('src', item.poster).attr('alt', item.title);
+                card.find('.fl-card__title').text(item.title);
+                card.find('.fl-card__meta').text(item.year || 'FilmLord');
+                card.on('hover:enter', function () { openItem(item); });
+                grid.append(card);
             });
         }
+
         function load(append) {
-            if (req && req.clear) req.clear();
             self.activity.loader(true);
-            req = get(requestUrl({search: object.search, path: object.path || '/', page: page}), function (html) {
+            network.timeout(20000);
+            network.get(makeUrl({
+                search: params.search,
+                path: params.path || '/',
+                page: page
+            }), function (html) {
                 if (!alive) return;
                 self.activity.loader(false);
-                var items = extractCards(parse(html));
-                cards = append ? cards.concat(items) : items;
-                draw(items, append);
-            }, function () { if (alive) { self.activity.loader(false); self.activity.empty(); } });
+                draw(extractCards(parseHtml(html)), append);
+            }, function () {
+                if (!alive) return;
+                self.activity.loader(false);
+                grid.html('<div class="fl-message">Не удалось загрузить каталог FilmLord. Проверь интернет-соединение или доступность сайта.</div>');
+            });
         }
+
         this.create = function () {
-            scroll = new Lampa.Scroll({mask: true, over: true});
-            scroll.append(root);
-            root.find('.fl-do-search').on('hover:enter', function () { var q = clean(root.find('.fl-search').val()); if (q) Lampa.Activity.push({url: '', title: 'Поиск: ' + q, component: NAME + '_list', search: q, page: 1}); });
-            root.find('.fl-search').on('keydown', function (e) { if (e.key === 'Enter') root.find('.fl-do-search').trigger('hover:enter'); });
-            root.find('.fl-movies').on('hover:enter', function () { Lampa.Activity.push({url: BASE + '/movie/', title: 'FilmLord — фильмы', component: NAME + '_list', path: '/movie/', page: 1}); });
-            root.find('.fl-series').on('hover:enter', function () { Lampa.Activity.push({url: BASE + '/tv-series/', title: 'FilmLord — сериалы', component: NAME + '_list', path: '/tv-series/', page: 1}); });
-            root.find('.fl-cartoons').on('hover:enter', function () { Lampa.Activity.push({url: BASE + '/cartoon/', title: 'FilmLord — мультфильмы', component: NAME + '_list', path: '/cartoon/', page: 1}); });
-            root.find('.fl-anime').on('hover:enter', function () { Lampa.Activity.push({url: BASE + '/anime/', title: 'FilmLord — аниме', component: NAME + '_list', path: '/anime/', page: 1}); });
-            root.find('.fl-latest').on('hover:enter', function () { Lampa.Activity.push({url: BASE, title: 'FilmLord — главная', component: NAME + '_list', path: '/', page: 1}); });
-            root.find('.fl-more').on('hover:enter', function () { page++; load(true); });
+            alive = true;
+
+            root.find('.fl-do-search').on('hover:enter', function () {
+                var query = clean(root.find('.fl-search').val());
+                if (query) pushList('FilmLord — ' + query, '/', query);
+            });
+
+            root.find('.fl-search').on('keydown', function (event) {
+                if (event.key === 'Enter') root.find('.fl-do-search').trigger('hover:enter');
+            });
+
+            root.find('.fl-movies').on('hover:enter', function () {
+                pushList('FilmLord — Фильмы', '/movie/');
+            });
+            root.find('.fl-series').on('hover:enter', function () {
+                pushList('FilmLord — Сериалы', '/tv-series/');
+            });
+            root.find('.fl-cartoons').on('hover:enter', function () {
+                pushList('FilmLord — Мультфильмы', '/cartoon/');
+            });
+            root.find('.fl-anime').on('hover:enter', function () {
+                pushList('FilmLord — Аниме', '/anime/');
+            });
+            root.find('.fl-home').on('hover:enter', function () {
+                pushList('FilmLord', '/');
+            });
+            root.find('.fl-more').on('hover:enter', function () {
+                page++;
+                load(true);
+            });
+
             load(false);
-            return this.render();
+            return scroll.render();
         };
-        this.start = function () { alive = true; };
+
+        this.start = function () {};
         this.stop = function () {};
         this.render = function () { return scroll.render(); };
-        this.destroy = function () { alive = false; if (req && req.clear) req.clear(); if (scroll) scroll.destroy(); root.remove(); };
+        this.destroy = function () {
+            alive = false;
+            network.clear();
+            scroll.destroy();
+            root.remove();
+        };
     }
 
-    function DetailScreen(object) {
-        var self = this, req, alive = true, root = $('<div class="fl-detail-screen"></div>'), scroll;
-        var item = object.item || {};
-        function renderDetail(html) {
-            var doc = parse(html), title = clean((doc.querySelector('h1') || {}).textContent) || item.title;
-            var descNode = doc.querySelector('.full-text, .film-description, .description, .shortstory, article');
-            var desc = descNode ? clean(descNode.textContent) : '';
-            var posterNode = doc.querySelector('.full-poster img, .poster img, .film-poster img, article img');
-            var poster = posterNode ? abs(posterNode.getAttribute('src') || posterNode.getAttribute('data-src')) : item.poster;
-            var info = [textByLabel(doc, 'Год:'), textByLabel(doc, 'Жанр:'), textByLabel(doc, 'Страна:'), textByLabel(doc, 'Качество:'), textByLabel(doc, 'Режиссер:'), textByLabel(doc, 'Актёры:')].filter(Boolean).join('\n');
+    function DetailComponent(params) {
+        var self = this;
+        var network = new Lampa.Reguest();
+        var item = params.item || {};
+        var root = $('<div class="fl-detail-screen"></div>');
+        var scroll = new Lampa.Scroll({ mask: true, over: true });
+        var alive = false;
+
+        scroll.append(root);
+
+        function render(html) {
+            var doc = parseHtml(html);
+            var titleNode = doc.querySelector('h1');
+            var title = clean(titleNode && titleNode.textContent) || item.title || 'FilmLord';
+            var posterNode = doc.querySelector('meta[property="og:image"]');
+            var poster = posterNode ? absoluteUrl(posterNode.getAttribute('content')) : item.poster;
+
+            if (!poster || poster === BASE + '/') {
+                var image = doc.querySelector('.full-poster img, .poster img, .film-poster img');
+                if (image) poster = imageUrl(image);
+            }
+
+            var descriptionNode = doc.querySelector('.full-text, .film-description, .description, .shortstory');
+            var description = clean(descriptionNode && descriptionNode.textContent);
+            var info = [
+                findLabel(doc, 'Год:'),
+                findLabel(doc, 'Жанр:'),
+                findLabel(doc, 'Страна:'),
+                findLabel(doc, 'Качество:'),
+                findLabel(doc, 'Перевод:'),
+                findLabel(doc, 'Режиссер:'),
+                findLabel(doc, 'Актёры:')
+            ].filter(Boolean).join('\n');
+
             var sources = directSources(html, doc);
-            root.empty();
-            var block = $('<div class="fl-detail"><img class="fl-detail__poster"><div class="fl-detail__body"><h2 class="fl-detail__title"></h2><div class="fl-detail__meta"></div><p class="fl-detail__desc"></p><div class="fl-detail__actions"><div class="selector fl-play">Смотреть в Lampa</div><div class="selector fl-site">Открыть на FilmLord</div></div><div class="fl-play-note"></div></div></div>');
-            block.find('.fl-detail__poster').attr('src', poster || '');
-            block.find('.fl-detail__title').text(title);
-            block.find('.fl-detail__meta').text(info);
-            block.find('.fl-detail__desc').text(desc);
-            if (!sources.length) block.find('.fl-play-note').text('Прямой MP4/M3U8-поток в HTML страницы не обнаружен. Встроенный iframe не является прямой ссылкой для нативного плеера Lampa.');
-            block.find('.fl-play').on('hover:enter', function () {
-                if (!sources.length) { Lampa.Noty.show('FilmLord не предоставил прямой MP4/M3U8-поток для нативного плеера.'); return; }
-                var playlist = sources.map(function (url, i) { return {url: url, title: title + (sources.length > 1 ? ' (' + (i + 1) + ')' : ''), quality: 'HD'}; });
-                if (Lampa.Player && typeof Lampa.Player.playlist === 'function') Lampa.Player.playlist(playlist);
-                else Lampa.Noty.show('В этой версии Lampa API нативного плейлиста недоступен.');
+            var box = $(
+                '<div class="fl-detail">' +
+                    '<img class="fl-detail__poster">' +
+                    '<div class="fl-detail__body">' +
+                        '<h2 class="fl-detail__title"></h2>' +
+                        '<div class="fl-detail__meta"></div>' +
+                        '<p class="fl-detail__desc"></p>' +
+                        '<div class="fl-detail__actions">' +
+                            '<div class="selector fl-play">Смотреть в Lampa</div>' +
+                            '<div class="selector fl-open">Открыть страницу FilmLord</div>' +
+                        '</div>' +
+                        '<div class="fl-message fl-player-message"></div>' +
+                    '</div>' +
+                '</div>'
+            );
+
+            box.find('.fl-detail__poster').attr('src', poster || '');
+            box.find('.fl-detail__title').text(title);
+            box.find('.fl-detail__meta').text(info);
+            box.find('.fl-detail__desc').text(description);
+
+            if (!sources.length) {
+                box.find('.fl-player-message').text('Прямой MP4/M3U8-поток в коде страницы не найден. Нативный плеер Lampa не может воспроизводить страницу или iframe вместо прямого видеопотока.');
+            } else {
+                box.find('.fl-player-message').text('Найдено видеопотоков: ' + sources.length);
+            }
+
+            box.find('.fl-play').on('hover:enter', function () {
+                if (!sources.length) {
+                    Lampa.Noty.show('FilmLord не отдал прямую ссылку MP4/M3U8. Нужен отдельный разбор встроенного плеера сайта.');
+                    return;
+                }
+
+                var first = {
+                    url: sources[0],
+                    title: title,
+                    quality: 'auto',
+                    source: 'FilmLord',
+                    headers: { Referer: item.url || BASE + '/' }
+                };
+
+                if (sources.length > 1) {
+                    first.playlist = sources.map(function (url, index) {
+                        return {
+                            url: url,
+                            title: title + ' (' + (index + 1) + ')',
+                            quality: 'auto',
+                            source: 'FilmLord'
+                        };
+                    });
+                }
+
+                if (Lampa.Player && typeof Lampa.Player.play === 'function') {
+                    Lampa.Player.play(first);
+                } else {
+                    Lampa.Noty.show('В этой версии Lampa не найден нативный видеоплеер.');
+                }
             });
-            block.find('.fl-site').on('hover:enter', function () { window.open(item.url, '_blank'); });
-            root.append(block);
+
+            box.find('.fl-open').on('hover:enter', function () {
+                Lampa.Noty.show('Открой эту страницу в браузере: ' + item.url);
+            });
+
+            root.empty().append(box);
         }
+
         this.create = function () {
-            scroll = new Lampa.Scroll({mask: true, over: true}); scroll.append(root);
+            alive = true;
             self.activity.loader(true);
-            req = get(item.url, function (html) { if (!alive) return; self.activity.loader(false); renderDetail(html); }, function () { if (!alive) return; self.activity.loader(false); root.html('<div class="fl-error">Не удалось загрузить страницу фильма.</div>'); });
-            return this.render();
+            network.timeout(20000);
+            network.get(item.url, function (html) {
+                if (!alive) return;
+                self.activity.loader(false);
+                render(html);
+            }, function () {
+                if (!alive) return;
+                self.activity.loader(false);
+                root.html('<div class="fl-message">Не удалось загрузить страницу фильма.</div>');
+            });
+            return scroll.render();
         };
-        this.start = function () { alive = true; };
+
+        this.start = function () {};
         this.stop = function () {};
         this.render = function () { return scroll.render(); };
-        this.destroy = function () { alive = false; if (req && req.clear) req.clear(); if (scroll) scroll.destroy(); root.remove(); };
+        this.destroy = function () {
+            alive = false;
+            network.clear();
+            scroll.destroy();
+            root.remove();
+        };
+    }
+
+    function addMenuItem() {
+        var list = $('.menu .menu__list').eq(0);
+        if (!list.length || list.find('.fl-menu-item').length) return;
+
+        var item = $(
+            '<li class="menu__item selector fl-menu-item">' +
+                '<div class="menu__ico"><img src="https://filmlord.tv/favicon.ico" style="width:1.6em;height:1.6em"></div>' +
+                '<div class="menu__text">FilmLord</div>' +
+            '</li>'
+        );
+
+        item.on('hover:enter', function () {
+            pushList('FilmLord', '/');
+        });
+
+        list.append(item);
     }
 
     function init() {
         if (!window.Lampa || !Lampa.Component || !Lampa.Activity) return;
-        if (!document.getElementById(NAME + '_style')) {
-            var style = document.createElement('style'); style.id = NAME + '_style'; style.textContent = CSS; document.head.appendChild(style);
+
+        // This manifest gives the extension its visible name in Lampa.
+        if (Lampa.Manifest) {
+            Lampa.Manifest.plugins = {
+                type: 'video',
+                version: '0.2.1',
+                name: 'FilmLord',
+                description: 'Каталог фильмов, сериалов, мультфильмов и аниме с FilmLord',
+                component: LIST,
+                onContextMenu: function () {
+                    return { name: 'Открыть FilmLord', description: 'Поиск в каталоге FilmLord' };
+                },
+                onContextLauch: function (card) {
+                    var query = clean(card && (card.original_title || card.original_name || card.title || card.name));
+                    pushList('FilmLord' + (query ? ' — ' + query : ''), '/', query);
+                }
+            };
         }
-        if (!Lampa.Component.get(NAME + '_list')) Lampa.Component.add(NAME + '_list', ListScreen);
-        if (!Lampa.Component.get(NAME + '_detail')) Lampa.Component.add(NAME + '_detail', DetailScreen);
-        var menu = $('<li class="menu__item selector"><div class="menu__ico"><img src="https://filmlord.tv/favicon.ico" style="width:1.6em;height:1.6em"></div><div class="menu__text">FilmLord</div></li>');
-        menu.on('hover:enter', function () { Lampa.Activity.push({url: BASE, title: 'FilmLord', component: NAME + '_list', path: '/', page: 1}); });
-        var list = $('.menu .menu__list').eq(0);
-        if (list.length && !list.find('.fl-menu-item').length) { menu.addClass('fl-menu-item'); list.append(menu); }
-        if (Lampa.Lang && Lampa.Lang.add) Lampa.Lang.add({filmlord: {ru: 'FilmLord', en: 'FilmLord'}});
+
+        if (!document.getElementById('filmlord_lampa_style')) {
+            var style = document.createElement('style');
+            style.id = 'filmlord_lampa_style';
+            style.textContent = CSS;
+            document.head.appendChild(style);
+        }
+
+        if (!Lampa.Component.get(LIST)) Lampa.Component.add(LIST, ListComponent);
+        if (!Lampa.Component.get(DETAIL)) Lampa.Component.add(DETAIL, DetailComponent);
+
+        addMenuItem();
+        setTimeout(addMenuItem, 1200);
     }
 
-    if (window.appready) init();
-    else if (Lampa && Lampa.Listener) Lampa.Listener.follow('app', function (e) { if (e.type === 'ready') init(); });
+    if (window.appready) {
+        init();
+    } else if (window.Lampa && Lampa.Listener) {
+        Lampa.Listener.follow('app', function (event) {
+            if (event.type === 'ready') init();
+        });
+    }
 }());
