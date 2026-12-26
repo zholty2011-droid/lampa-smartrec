@@ -1,6 +1,6 @@
 /*
  * FilmLord for Lampa
- * Version: 0.2.6
+ * Version: 0.3.0
  * Catalog parser + FilmLord manifest + native playback for direct MP4/M3U8 only.
  */
 (function () {
@@ -39,12 +39,17 @@
         return String(value || '').replace(/\s+/g, ' ').trim();
     }
 
-    function absoluteUrl(value) {
+    function absoluteUrl(value, base) {
         if (!value) return '';
         value = String(value).trim();
         if (/^https?:\/\//i.test(value)) return value;
         if (value.indexOf('//') === 0) return 'https:' + value;
-        return BASE + (value.charAt(0) === '/' ? '' : '/') + value;
+
+        var origin = BASE;
+        var match = String(base || '').match(/^(https?:\/\/[^\/]+)/i);
+        if (match) origin = match[1];
+
+        return origin + (value.charAt(0) === '/' ? '' : '/') + value;
     }
 
     function parseHtml(html) {
@@ -136,6 +141,26 @@
         return result;
     }
 
+    function extractNextPage(doc, currentUrl, currentPage) {
+        var links = doc.querySelectorAll('a[href]');
+        var nextPage = (currentPage || 1) + 1;
+        var numeric = null;
+
+        for (var i = 0; i < links.length; i++) {
+            var a = links[i];
+            var text = clean(a.textContent).toLowerCase().replace(/ё/g, 'е');
+            var href = absoluteUrl(a.getAttribute('href'), currentUrl);
+
+            if (!href || href === currentUrl || href.indexOf(BASE) !== 0) continue;
+
+            if (/загрузить еще|следующая|далее|next/i.test(text)) return href;
+
+            if (text === String(nextPage)) numeric = href;
+        }
+
+        return numeric || '';
+    }
+
     function findLabel(doc, label) {
         var nodes = doc.querySelectorAll('li, p, .short-info, .film-info');
         for (var i = 0; i < nodes.length; i++) {
@@ -145,7 +170,7 @@
         return '';
     }
 
-    function directSources(html, doc) {
+    function directSources(html, doc, baseUrl) {
         var source = String(html || '')
             .replace(/\\\//g, '/')
             .replace(/\\u0026/gi, '&')
@@ -155,8 +180,9 @@
 
         function add(value) {
             if (!value) return;
-            var url = absoluteUrl(String(value).replace(/[\\'"<>\s]+$/g, ''));
-            if (/\\.(?:mp4|m3u8)(?:[?#]|$)/i.test(url) && found.indexOf(url) < 0) {
+            var url = absoluteUrl(String(value).replace(/[\\'"<>\s]+$/g, ''), baseUrl);
+            // Correctly match the literal dot before mp4/m3u8.
+            if (/\.(?:mp4|m3u8)(?:[?#]|$)/i.test(url) && found.indexOf(url) < 0) {
                 found.push(url);
             }
         }
@@ -178,6 +204,101 @@
         return found;
     }
 
+    function playerFrames(html, doc, baseUrl) {
+        var found = [];
+
+        function add(value) {
+            if (!value) return;
+            var url = absoluteUrl(value, baseUrl);
+            if (!/^https?:\/\//i.test(url)) return;
+            if (/^(?:javascript:|about:|data:)/i.test(url)) return;
+            if (/\.(?:mp4|m3u8)(?:[?#]|$)/i.test(url)) return;
+            if (found.indexOf(url) < 0) found.push(url);
+        }
+
+        if (doc) {
+            var frames = doc.querySelectorAll(
+                'iframe[src], iframe[data-src], iframe[data-lazy-src], ' +
+                '[data-iframe], [data-player-url], [data-embed]'
+            );
+
+            for (var i = 0; i < frames.length; i++) {
+                add(
+                    frames[i].getAttribute('src') ||
+                    frames[i].getAttribute('data-src') ||
+                    frames[i].getAttribute('data-lazy-src') ||
+                    frames[i].getAttribute('data-iframe') ||
+                    frames[i].getAttribute('data-player-url') ||
+                    frames[i].getAttribute('data-embed')
+                );
+            }
+        }
+
+        // Некоторые страницы хранят iframe только в исходном HTML/JSON.
+        var tags = String(html || '').match(/<iframe\b[^>]*>/ig) || [];
+        for (var t = 0; t < tags.length; t++) {
+            var attr = tags[t].match(/\b(?:src|data-src|data-lazy-src)\s*=\s*(["'])(.*?)\1/i);
+            if (attr) add(attr[2]);
+        }
+
+        // Дополнительные атрибуты на контейнерах плеера.
+        if (doc) {
+            var holders = doc.querySelectorAll('[class*="player"], [id*="player"], [class*="video"], [id*="video"]');
+            for (var h = 0; h < holders.length; h++) {
+                var node = holders[h];
+                ['data-src', 'data-url', 'data-iframe', 'data-player-url', 'data-embed'].forEach(function (name) {
+                    add(node.getAttribute(name));
+                });
+            }
+        }
+
+        return found;
+    }
+
+    function resolvePlayerSources(html, doc, pageUrl, network, complete) {
+        var visited = {};
+        var allFrames = [];
+
+        function scan(pageHtml, pageDoc, pageUrlNow, depth, done) {
+            var direct = directSources(pageHtml, pageDoc, pageUrlNow);
+            if (direct.length) return done(direct);
+
+            if (depth >= 3) return done([]);
+
+            var frames = playerFrames(pageHtml, pageDoc, pageUrlNow);
+            frames = frames.filter(function (url) {
+                if (visited[url]) return false;
+                visited[url] = true;
+                allFrames.push(url);
+                return true;
+            });
+
+            function next(index) {
+                if (index >= frames.length) return done([]);
+
+                var frameUrl = frames[index];
+                network.native(frameUrl, function (frameHtml) {
+                    var frameDoc = parseHtml(frameHtml);
+                    scan(frameHtml, frameDoc, frameUrl, depth + 1, function (sources) {
+                        if (sources.length) done(sources);
+                        else next(index + 1);
+                    });
+                }, function () {
+                    next(index + 1);
+                }, false, {
+                    dataType: 'text',
+                    headers: { Referer: pageUrlNow || pageUrl }
+                });
+            }
+
+            next(0);
+        }
+
+        scan(html, doc, pageUrl, 0, function (sources) {
+            complete(sources, allFrames);
+        });
+    }
+
     function pushList(title, path, search) {
         Lampa.Activity.push({
             url: absoluteUrl(path || '/'),
@@ -193,6 +314,8 @@
         var self = this;
         var network = new Lampa.Reguest();
         var page = params.page || 1;
+        var nextPageUrl = '';
+        var loading = false;
         var root = $(
             '<div class="fl-screen">' +
                 '<div class="fl-toolbar">' +
@@ -203,8 +326,9 @@
                     '<div class="selector fl-cartoons">Мультфильмы</div>' +
                     '<div class="selector fl-anime">Аниме</div>' +
                     '<div class="selector fl-home">Главная</div>' +
-                    '<div class="selector fl-more">Ещё</div>' +
+                    '<div class="selector fl-more">Загрузить ещё</div>' +
                 '</div>' +
+                '<div class="fl-page-status"></div>' +
                 '<div class="fl-grid"></div>' +
             '</div>'
         );
@@ -227,8 +351,12 @@
         function draw(items, append) {
             if (!append) grid.empty();
 
-            if (!items.length && !append) {
-                grid.html('<div class="fl-message">FilmLord открылся, но список карточек не удалось распознать. Сайт мог изменить HTML-разметку или ограничить запрос из приложения.</div>');
+            if (!items.length) {
+                var notice = append ? 'На следующей странице не найдено карточек.' :
+                    'FilmLord открылся, но список карточек не удалось распознать.';
+                if (!append || !grid.children().length) {
+                    grid.append($('<div class="fl-message"></div>').text(notice));
+                }
                 return;
             }
 
@@ -249,27 +377,64 @@
             });
         }
 
+        function updateMore() {
+            var more = root.find('.fl-more');
+            if (nextPageUrl) {
+                more.removeClass('hide');
+                more.text('Загрузить ещё');
+            } else {
+                more.addClass('hide');
+            }
+            root.find('.fl-page-status').text('Страница ' + page);
+        }
+
+        function fallbackNextUrl() {
+            if (params.search) return '';
+            var path = params.path || '/';
+            path = path.replace(/\/page\/\d+\/?$/, '').replace(/\/$/, '');
+            return absoluteUrl(path + '/page/' + (page + 1) + '/');
+        }
+
         function load(append) {
+            if (loading || !alive) return;
+            var target = append ? (nextPageUrl || fallbackNextUrl()) :
+                makeUrl({ search: params.search, path: params.path || '/', page: page });
+
+            if (!target) {
+                Lampa.Noty.show('FilmLord: следующая страница не найдена.');
+                return;
+            }
+
+            loading = true;
             self.activity.loader(true);
-            network.timeout(20000);
-            network.native(makeUrl({
-                search: params.search,
-                path: params.path || '/',
-                page: page
-            }), function (html) {
+            root.find('.fl-more').text('Загрузка…');
+            network.timeout(25000);
+            network.native(target, function (html) {
                 if (!alive) return;
+                loading = false;
                 self.activity.loader(false);
-                draw(extractCards(parseHtml(html)), append);
+
+                var doc = parseHtml(html);
+                var items = extractCards(doc);
+
+                if (append && items.length) page++;
+                nextPageUrl = extractNextPage(doc, target, page) || (items.length ? fallbackNextUrl() : '');
+                draw(items, append);
+                updateMore();
             }, function (error, exception) {
                 if (!alive) return;
+                loading = false;
                 self.activity.loader(false);
-                console.log('[FilmLord] catalog request failed', error, exception);
+                console.log('[FilmLord] catalog request failed', target, error, exception);
+
                 var detail = error && (error.decode_error || error.message || error.status || error.decode_code);
                 var message = 'Не удалось получить каталог FilmLord.';
                 if (detail) message += ' Ошибка: ' + String(detail);
                 if (exception) message += ' (' + String(exception) + ')';
-                grid.html('<div class="fl-message"></div>');
-                grid.find('.fl-message').text(message + ' Проверь доступ сайта из сети устройства.');
+
+                if (!append) grid.empty();
+                grid.append($('<div class="fl-message"></div>').text(message));
+                updateMore();
             }, false, { dataType: 'text' });
         }
 
@@ -301,8 +466,11 @@
                 pushList('FilmLord', '/');
             });
             root.find('.fl-more').on('hover:enter', function () {
-                page++;
-                load(true);
+                if (nextPageUrl) {
+                    load(true);
+                } else {
+                    Lampa.Noty.show('FilmLord: следующая страница не найдена.');
+                }
             });
 
             load(false);
@@ -319,7 +487,6 @@
             root.remove();
         };
     }
-
     function DetailComponent(params) {
         var self = this;
         var network = new Lampa.Reguest();
@@ -327,15 +494,60 @@
         var root = $('<div class="fl-detail-screen"></div>');
         var scroll = new Lampa.Scroll({ mask: true, over: true });
         var alive = false;
+        var sources = [];
+        var sourceStatus = 'checking';
+        var title = item.title || 'FilmLord';
+        var box = null;
 
         scroll.append(root);
+
+        function updatePlayerMessage(message) {
+            if (box) box.find('.fl-player-message').text(message);
+        }
+
+        function launchPlayer() {
+            if (sourceStatus === 'checking') {
+                Lampa.Noty.show('FilmLord: ищу прямой видеопоток во встроенных плеерах…');
+                return;
+            }
+            if (!sources.length) {
+                Lampa.Noty.show('FilmLord: прямой MP4/M3U8-поток не найден. Проверьте адреса встроенных плееров на странице.');
+                return;
+            }
+
+            var first = {
+                url: sources[0],
+                title: title,
+                quality: 'auto',
+                source: 'FilmLord',
+                headers: { Referer: item.url || BASE + '/' }
+            };
+
+            if (sources.length > 1) {
+                first.playlist = sources.map(function (url, index) {
+                    return {
+                        url: url,
+                        title: title + ' (' + (index + 1) + ')',
+                        quality: 'auto',
+                        source: 'FilmLord'
+                    };
+                });
+            }
+
+            if (Lampa.Player && typeof Lampa.Player.play === 'function') {
+                Lampa.Player.play(first);
+            } else {
+                Lampa.Noty.show('В этой версии Lampa не найден нативный видеоплеер.');
+            }
+        }
 
         function render(html) {
             var doc = parseHtml(html);
             var titleNode = doc.querySelector('h1');
-            var title = clean(titleNode && titleNode.textContent) || item.title || 'FilmLord';
+            title = clean(titleNode && titleNode.textContent) || item.title || 'FilmLord';
+
             var posterNode = doc.querySelector('meta[property="og:image"]');
-            var poster = posterNode ? absoluteUrl(posterNode.getAttribute('content')) : item.poster;
+            var poster = posterNode ? absoluteUrl(posterNode.getAttribute('content'), item.url) : item.poster;
 
             if (!poster || poster === BASE + '/') {
                 var image = doc.querySelector('.full-poster img, .poster img, .film-poster img');
@@ -354,8 +566,9 @@
                 findLabel(doc, 'Актёры:')
             ].filter(Boolean).join('\n');
 
-            var sources = directSources(html, doc);
-            var box = $(
+            sources = directSources(html, doc, item.url);
+            sourceStatus = sources.length ? 'ready' : 'checking';
+            box = $(
                 '<div class="fl-detail">' +
                     '<img class="fl-detail__poster">' +
                     '<div class="fl-detail__body">' +
@@ -375,56 +588,37 @@
             box.find('.fl-detail__title').text(title);
             box.find('.fl-detail__meta').text(info);
             box.find('.fl-detail__desc').text(description);
-
-            if (!sources.length) {
-                box.find('.fl-player-message').text('Прямой MP4/M3U8-поток в коде страницы не найден. Нативный плеер Lampa не может воспроизводить страницу или iframe вместо прямого видеопотока.');
-            } else {
-                box.find('.fl-player-message').text('Найдено видеопотоков: ' + sources.length);
-            }
-
-            box.find('.fl-play').on('hover:enter', function () {
-                if (!sources.length) {
-                    Lampa.Noty.show('FilmLord не отдал прямую ссылку MP4/M3U8. Нужен отдельный разбор встроенного плеера сайта.');
-                    return;
-                }
-
-                var first = {
-                    url: sources[0],
-                    title: title,
-                    quality: 'auto',
-                    source: 'FilmLord',
-                    headers: { Referer: item.url || BASE + '/' }
-                };
-
-                if (sources.length > 1) {
-                    first.playlist = sources.map(function (url, index) {
-                        return {
-                            url: url,
-                            title: title + ' (' + (index + 1) + ')',
-                            quality: 'auto',
-                            source: 'FilmLord'
-                        };
-                    });
-                }
-
-                if (Lampa.Player && typeof Lampa.Player.play === 'function') {
-                    Lampa.Player.play(first);
-                } else {
-                    Lampa.Noty.show('В этой версии Lampa не найден нативный видеоплеер.');
-                }
-            });
-
+            box.find('.fl-play').on('hover:enter', launchPlayer);
             box.find('.fl-open').on('hover:enter', function () {
-                Lampa.Noty.show('Открой эту страницу в браузере: ' + item.url);
+                Lampa.Noty.show('Страница FilmLord: ' + item.url);
             });
 
             root.empty().append(box);
+
+            if (sources.length) {
+                updatePlayerMessage('Найдено прямых потоков: ' + sources.length);
+            } else {
+                updatePlayerMessage('Проверяю встроенные плееры на прямую ссылку MP4/M3U8…');
+                resolvePlayerSources(html, doc, item.url, network, function (found, frames) {
+                    if (!alive) return;
+                    sources = found || [];
+                    sourceStatus = 'done';
+
+                    if (sources.length) {
+                        updatePlayerMessage('Найдено прямых потоков: ' + sources.length + '. Можно запускать в Lampa.');
+                    } else if (frames && frames.length) {
+                        updatePlayerMessage('Обнаружено встроенных страниц плеера: ' + frames.length + ', но они не раскрыли прямой MP4/M3U8-поток. Нативный плеер Lampa не может запустить iframe как видео.');
+                    } else {
+                        updatePlayerMessage('В исходном HTML FilmLord не найден прямой видеопоток или iframe плеера.');
+                    }
+                });
+            }
         }
 
         this.create = function () {
             alive = true;
             self.activity.loader(true);
-            network.timeout(20000);
+            network.timeout(25000);
             network.native(item.url, function (html) {
                 if (!alive) return;
                 self.activity.loader(false);
@@ -453,7 +647,6 @@
             root.remove();
         };
     }
-
     var flMenuButtonAdded = false;
     var flMenuListenerAdded = false;
 
@@ -548,7 +741,7 @@
         if (Lampa.Manifest) {
             Lampa.Manifest.plugins = {
                 type: 'video',
-                version: '0.2.6',
+                version: '0.3.0',
                 name: 'FilmLord',
                 description: 'Каталог фильмов, сериалов, мультфильмов и аниме с FilmLord',
                 component: LIST,
