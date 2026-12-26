@@ -1,6 +1,6 @@
 /*
  * FilmLord for Lampa
- * Version: 0.3.0
+ * Version: 0.3.1
  * Catalog parser + FilmLord manifest + native playback for direct MP4/M3U8 only.
  */
 (function () {
@@ -17,6 +17,8 @@
     var CSS = [
         '.fl-toolbar{display:flex;flex-wrap:wrap;gap:.6em;padding:1em}',
         '.fl-toolbar .selector{padding:.75em 1em}',
+        '.fl-version{font-size:.82em;opacity:.65;padding:0 1em .4em}',
+        '.fl-page-status{font-size:.9em;opacity:.7;padding:0 1em .4em}',
         '.fl-search{min-width:15em;max-width:30em;flex:1;padding:.8em;border:1px solid rgba(127,127,127,.35);border-radius:.3em;background:rgba(127,127,127,.15);color:inherit;font-size:1em}',
         '.fl-grid{display:flex;flex-wrap:wrap;align-content:flex-start;padding:.5em}',
         '.fl-card{display:block;width:calc(16.66% - 1em);margin:.5em;cursor:pointer}',
@@ -313,9 +315,9 @@
     function ListComponent(params) {
         var self = this;
         var network = new Lampa.Reguest();
-        var page = params.page || 1;
-        var nextPageUrl = '';
+        var page = Math.max(1, parseInt(params.page, 10) || 1);
         var loading = false;
+        var seenItems = {};
         var root = $(
             '<div class="fl-screen">' +
                 '<div class="fl-toolbar">' +
@@ -329,12 +331,15 @@
                     '<div class="selector fl-more">Загрузить ещё</div>' +
                 '</div>' +
                 '<div class="fl-page-status"></div>' +
+                '<div class="fl-version">FilmLord v0.3.1</div>' +
                 '<div class="fl-grid"></div>' +
             '</div>'
         );
         var grid = root.find('.fl-grid');
         var scroll = new Lampa.Scroll({ mask: true, over: true });
         var alive = false;
+        var categoryPath = (params.path || '/movie/').replace(/\/page\/\d+\/?$/, '').replace(/\/+$/, '');
+        if (!categoryPath) categoryPath = '/movie';
 
         scroll.append(root);
 
@@ -348,19 +353,28 @@
             });
         }
 
-        function draw(items, append) {
-            if (!append) grid.empty();
+        function pageUrl(number) {
+            return absoluteUrl(categoryPath + '/page/' + number + '/');
+        }
 
-            if (!items.length) {
-                var notice = append ? 'На следующей странице не найдено карточек.' :
-                    'FilmLord открылся, но список карточек не удалось распознать.';
-                if (!append || !grid.children().length) {
-                    grid.append($('<div class="fl-message"></div>').text(notice));
-                }
-                return;
+        function searchUrl(number) {
+            var url = BASE + '/index.php?do=search&subaction=search&story=' + encodeURIComponent(params.search);
+            if (number > 1) url += '&search_start=' + ((number - 1) * 20);
+            return url;
+        }
+
+        function draw(items, append) {
+            if (!append) {
+                grid.empty();
+                seenItems = {};
             }
 
+            var added = 0;
             items.forEach(function (item) {
+                if (!item.url || seenItems[item.url]) return;
+                seenItems[item.url] = true;
+                added++;
+
                 var card = $(
                     '<div class="fl-card selector">' +
                         '<img class="fl-card__img" loading="lazy">' +
@@ -375,34 +389,26 @@
                 card.on('hover:enter', function () { openItem(item); });
                 grid.append(card);
             });
+
+            return added;
         }
 
-        function updateMore() {
-            var more = root.find('.fl-more');
-            if (nextPageUrl) {
-                more.removeClass('hide');
-                more.text('Загрузить ещё');
-            } else {
-                more.addClass('hide');
-            }
-            root.find('.fl-page-status').text('Страница ' + page);
-        }
-
-        function fallbackNextUrl() {
-            if (params.search) return '';
-            var path = params.path || '/';
-            path = path.replace(/\/page\/\d+\/?$/, '').replace(/\/$/, '');
-            return absoluteUrl(path + '/page/' + (page + 1) + '/');
+        function updateStatus() {
+            root.find('.fl-page-status').text(
+                (params.search ? 'Поиск: ' + params.search + ' · ' : '') +
+                'Страница ' + page
+            );
+            root.find('.fl-more').text('Загрузить ещё · ' + (page + 1));
         }
 
         function load(append) {
             if (loading || !alive) return;
-            var target = append ? (nextPageUrl || fallbackNextUrl()) :
-                makeUrl({ search: params.search, path: params.path || '/', page: page });
 
-            if (!target) {
-                Lampa.Noty.show('FilmLord: следующая страница не найдена.');
-                return;
+            var target;
+            if (params.search) {
+                target = searchUrl(append ? page + 1 : page);
+            } else {
+                target = append ? pageUrl(page + 1) : (page === 1 ? absoluteUrl(categoryPath + '/') : pageUrl(page));
             }
 
             loading = true;
@@ -416,11 +422,20 @@
 
                 var doc = parseHtml(html);
                 var items = extractCards(doc);
+                var added = draw(items, append);
 
-                if (append && items.length) page++;
-                nextPageUrl = extractNextPage(doc, target, page) || (items.length ? fallbackNextUrl() : '');
-                draw(items, append);
-                updateMore();
+                if (append && added > 0) page++;
+                else if (append && added === 0) {
+                    Lampa.Noty.show('FilmLord: страница ' + (page + 1) + ' не вернула новых карточек.');
+                }
+
+                updateStatus();
+
+                if (!items.length && !append) {
+                    grid.html('<div class="fl-message">FilmLord v0.3.1: страница получена, но карточки не распознаны.</div>');
+                } else if (append && added === 0) {
+                    grid.append($('<div class="fl-message"></div>').text('Новых карточек на странице ' + (page + 1) + ' нет.'));
+                }
             }, function (error, exception) {
                 if (!alive) return;
                 loading = false;
@@ -433,8 +448,8 @@
                 if (exception) message += ' (' + String(exception) + ')';
 
                 if (!append) grid.empty();
-                grid.append($('<div class="fl-message"></div>').text(message));
-                updateMore();
+                grid.append($('<div class="fl-message"></div>').text(message + ' URL: ' + target));
+                updateStatus();
             }, false, { dataType: 'text' });
         }
 
@@ -443,7 +458,7 @@
 
             root.find('.fl-do-search').on('hover:enter', function () {
                 var query = clean(root.find('.fl-search').val());
-                if (query) pushList('FilmLord — ' + query, '/', query);
+                if (query) pushList('FilmLord — ' + query, '/movie/', query);
             });
 
             root.find('.fl-search').on('keydown', function (event) {
@@ -463,16 +478,13 @@
                 pushList('FilmLord — Аниме', '/anime/');
             });
             root.find('.fl-home').on('hover:enter', function () {
-                pushList('FilmLord', '/');
+                pushList('FilmLord — Фильмы', '/movie/');
             });
             root.find('.fl-more').on('hover:enter', function () {
-                if (nextPageUrl) {
-                    load(true);
-                } else {
-                    Lampa.Noty.show('FilmLord: следующая страница не найдена.');
-                }
+                load(true);
             });
 
+            updateStatus();
             load(false);
             return scroll.render();
         };
@@ -573,6 +585,7 @@
                     '<img class="fl-detail__poster">' +
                     '<div class="fl-detail__body">' +
                         '<h2 class="fl-detail__title"></h2>' +
+                        '<div class="fl-version">FilmLord v0.3.1</div>' +
                         '<div class="fl-detail__meta"></div>' +
                         '<p class="fl-detail__desc"></p>' +
                         '<div class="fl-detail__actions">' +
@@ -607,9 +620,16 @@
                     if (sources.length) {
                         updatePlayerMessage('Найдено прямых потоков: ' + sources.length + '. Можно запускать в Lampa.');
                     } else if (frames && frames.length) {
-                        updatePlayerMessage('Обнаружено встроенных страниц плеера: ' + frames.length + ', но они не раскрыли прямой MP4/M3U8-поток. Нативный плеер Lampa не может запустить iframe как видео.');
+                        var hosts = [];
+                        frames.forEach(function (url) {
+                            var match = String(url).match(/^https?:\/\/([^\/]+)/i);
+                            if (match && hosts.indexOf(match[1]) < 0) hosts.push(match[1]);
+                        });
+                        updatePlayerMessage('FilmLord v0.3.1: проверено iframe: ' + frames.length +
+                            '. Прямой MP4/M3U8 не найден. Домены плееров: ' + hosts.join(', ') +
+                            '. Нужна проверка формата потока этого видеосервера.');
                     } else {
-                        updatePlayerMessage('В исходном HTML FilmLord не найден прямой видеопоток или iframe плеера.');
+                        updatePlayerMessage('FilmLord v0.3.1: в HTML не найден прямой поток или iframe. Вероятно, сайт создаёт плеер после нажатия кнопки через отдельный JavaScript-запрос.');
                     }
                 });
             }
@@ -651,7 +671,7 @@
     var flMenuListenerAdded = false;
 
     function openFilmLord() {
-        pushList('FilmLord', '/');
+        pushList('FilmLord — Фильмы', '/movie/');
     }
 
     function addMenuItemTo(root) {
@@ -741,7 +761,7 @@
         if (Lampa.Manifest) {
             Lampa.Manifest.plugins = {
                 type: 'video',
-                version: '0.3.0',
+                version: '0.3.1',
                 name: 'FilmLord',
                 description: 'Каталог фильмов, сериалов, мультфильмов и аниме с FilmLord',
                 component: LIST,
