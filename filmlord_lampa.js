@@ -58,7 +58,7 @@
             success(typeof data === 'string' ? data : (data && data.responseText) || '');
         }, function (error) {
             if (failure) failure(error);
-        });
+        }, false, { dataType: 'text' });
         return network;
     }
 
