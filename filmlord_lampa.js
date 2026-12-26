@@ -1,6 +1,6 @@
 /*
  * FilmLord for Lampa
- * Version: 0.2.4
+ * Version: 0.2.5
  * Catalog parser + FilmLord manifest + native playback for direct MP4/M3U8 only.
  */
 (function () {
@@ -525,10 +525,10 @@
         if (!window.Lampa || !Lampa.Component || !Lampa.Activity) return;
 
         // Сначала регистрируем экраны. Манифест ссылается на компонент каталога.
-        if (!Lampa.Component.get || !Lampa.Component.silent(LIST)) {
+        if (!Lampa.Component.get || !Lampa.Component.get(LIST)) {
             Lampa.Component.add(LIST, ListComponent);
         }
-        if (!Lampa.Component.get || !Lampa.Component.silent(DETAIL)) {
+        if (!Lampa.Component.get || !Lampa.Component.get(DETAIL)) {
             Lampa.Component.add(DETAIL, DetailComponent);
         }
 
@@ -536,7 +536,7 @@
         if (Lampa.Manifest) {
             Lampa.Manifest.plugins = {
                 type: 'video',
-                version: '0.2.4',
+                version: '0.2.5',
                 name: 'FilmLord',
                 description: 'Каталог фильмов, сериалов, мультфильмов и аниме с FilmLord',
                 component: LIST,
@@ -569,7 +569,7 @@
             console.log('[FilmLord] initialization error', error);
             try {
                 if (window.Lampa && Lampa.Noty) {
-                    Lampa.Noty.show('FilmLord: ошибка запуска плагина. Проверьте журнал приложения.');
+                    Lampa.Noty.show('FilmLord: ' + (error && error.message ? error.message : 'ошибка запуска'));
                 }
             } catch (ignore) {}
         }
