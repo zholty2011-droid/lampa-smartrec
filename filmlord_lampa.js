@@ -1,6 +1,6 @@
 /*
  * FilmLord for Lampa
- * Version: 0.2.1
+ * Version: 0.2.2
  * Catalog parser + FilmLord manifest + native playback for direct MP4/M3U8 only.
  */
 (function () {
@@ -463,16 +463,24 @@
     function init() {
         if (!window.Lampa || !Lampa.Component || !Lampa.Activity) return;
 
-        // This manifest gives the extension its visible name in Lampa.
+        // Сначала регистрируем экраны. Манифест ссылается на компонент каталога.
+        if (!Lampa.Component.get || !Lampa.Component.get(LIST)) {
+            Lampa.Component.add(LIST, ListComponent);
+        }
+        if (!Lampa.Component.get || !Lampa.Component.get(DETAIL)) {
+            Lampa.Component.add(DETAIL, DetailComponent);
+        }
+
+        // Манифест устанавливаем только после регистрации компонента.
         if (Lampa.Manifest) {
             Lampa.Manifest.plugins = {
                 type: 'video',
-                version: '0.2.1',
+                version: '0.2.2',
                 name: 'FilmLord',
                 description: 'Каталог фильмов, сериалов, мультфильмов и аниме с FilmLord',
                 component: LIST,
                 onContextMenu: function () {
-                    return { name: 'Открыть FilmLord', description: 'Поиск в каталоге FilmLord' };
+                    return { title: 'Открыть FilmLord' };
                 },
                 onContextLauch: function (card) {
                     var query = clean(card && (card.original_title || card.original_name || card.title || card.name));
@@ -488,18 +496,29 @@
             document.head.appendChild(style);
         }
 
-        if (!Lampa.Component.get(LIST)) Lampa.Component.add(LIST, ListComponent);
-        if (!Lampa.Component.get(DETAIL)) Lampa.Component.add(DETAIL, DetailComponent);
-
         addMenuItem();
         setTimeout(addMenuItem, 1200);
+        console.log('[FilmLord] loaded 0.2.2');
+    }
+
+    function safeInit() {
+        try {
+            init();
+        } catch (error) {
+            console.log('[FilmLord] initialization error', error);
+            try {
+                if (window.Lampa && Lampa.Noty) {
+                    Lampa.Noty.show('FilmLord: ошибка запуска плагина. Проверьте журнал приложения.');
+                }
+            } catch (ignore) {}
+        }
     }
 
     if (window.appready) {
-        init();
+        safeInit();
     } else if (window.Lampa && Lampa.Listener) {
         Lampa.Listener.follow('app', function (event) {
-            if (event.type === 'ready') init();
+            if (event.type === 'ready') safeInit();
         });
     }
 }());
