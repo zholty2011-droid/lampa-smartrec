@@ -1,6 +1,6 @@
 /*
  * FilmLord for Lampa
- * Version: 0.2.2
+ * Version: 0.2.3
  * Catalog parser + FilmLord manifest + native playback for direct MP4/M3U8 only.
  */
 (function () {
@@ -54,7 +54,7 @@
     function request(url, success, failure) {
         var network = new Lampa.Reguest();
         network.timeout(20000);
-        network.get(url, function (data) {
+        network.silent(url, function (data) {
             success(typeof data === 'string' ? data : (data && data.responseText) || '');
         }, function (error) {
             if (failure) failure(error);
@@ -252,7 +252,7 @@
         function load(append) {
             self.activity.loader(true);
             network.timeout(20000);
-            network.get(makeUrl({
+            network.silent(makeUrl({
                 search: params.search,
                 path: params.path || '/',
                 page: page
@@ -264,7 +264,7 @@
                 if (!alive) return;
                 self.activity.loader(false);
                 grid.html('<div class="fl-message">Не удалось загрузить каталог FilmLord. Проверь интернет-соединение или доступность сайта.</div>');
-            });
+            }, false, { dataType: 'text' });
         }
 
         this.create = function () {
@@ -419,7 +419,7 @@
             alive = true;
             self.activity.loader(true);
             network.timeout(20000);
-            network.get(item.url, function (html) {
+            network.silent(item.url, function (html) {
                 if (!alive) return;
                 self.activity.loader(false);
                 render(html);
@@ -427,7 +427,7 @@
                 if (!alive) return;
                 self.activity.loader(false);
                 root.html('<div class="fl-message">Не удалось загрузить страницу фильма.</div>');
-            });
+            }, false, { dataType: 'text' });
             return scroll.render();
         };
 
@@ -464,10 +464,10 @@
         if (!window.Lampa || !Lampa.Component || !Lampa.Activity) return;
 
         // Сначала регистрируем экраны. Манифест ссылается на компонент каталога.
-        if (!Lampa.Component.get || !Lampa.Component.get(LIST)) {
+        if (!Lampa.Component.get || !Lampa.Component.silent(LIST)) {
             Lampa.Component.add(LIST, ListComponent);
         }
-        if (!Lampa.Component.get || !Lampa.Component.get(DETAIL)) {
+        if (!Lampa.Component.get || !Lampa.Component.silent(DETAIL)) {
             Lampa.Component.add(DETAIL, DetailComponent);
         }
 
@@ -475,7 +475,7 @@
         if (Lampa.Manifest) {
             Lampa.Manifest.plugins = {
                 type: 'video',
-                version: '0.2.2',
+                version: '0.2.3',
                 name: 'FilmLord',
                 description: 'Каталог фильмов, сериалов, мультфильмов и аниме с FilmLord',
                 component: LIST,
