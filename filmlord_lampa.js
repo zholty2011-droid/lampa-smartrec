@@ -1,6 +1,6 @@
 /*
  * FilmLord for Lampa
- * Version: 0.2.5
+ * Version: 0.2.6
  * Catalog parser + FilmLord manifest + native playback for direct MP4/M3U8 only.
  */
 (function () {
@@ -54,7 +54,7 @@
     function request(url, success, failure) {
         var network = new Lampa.Reguest();
         network.timeout(20000);
-        network.silent(url, function (data) {
+        network.native(url, function (data) {
             success(typeof data === 'string' ? data : (data && data.responseText) || '');
         }, function (error) {
             if (failure) failure(error);
@@ -252,7 +252,7 @@
         function load(append) {
             self.activity.loader(true);
             network.timeout(20000);
-            network.silent(makeUrl({
+            network.native(makeUrl({
                 search: params.search,
                 path: params.path || '/',
                 page: page
@@ -260,10 +260,16 @@
                 if (!alive) return;
                 self.activity.loader(false);
                 draw(extractCards(parseHtml(html)), append);
-            }, function () {
+            }, function (error, exception) {
                 if (!alive) return;
                 self.activity.loader(false);
-                grid.html('<div class="fl-message">Не удалось загрузить каталог FilmLord. Проверь интернет-соединение или доступность сайта.</div>');
+                console.log('[FilmLord] catalog request failed', error, exception);
+                var detail = error && (error.decode_error || error.message || error.status || error.decode_code);
+                var message = 'Не удалось получить каталог FilmLord.';
+                if (detail) message += ' Ошибка: ' + String(detail);
+                if (exception) message += ' (' + String(exception) + ')';
+                grid.html('<div class="fl-message"></div>');
+                grid.find('.fl-message').text(message + ' Проверь доступ сайта из сети устройства.');
             }, false, { dataType: 'text' });
         }
 
@@ -419,14 +425,20 @@
             alive = true;
             self.activity.loader(true);
             network.timeout(20000);
-            network.silent(item.url, function (html) {
+            network.native(item.url, function (html) {
                 if (!alive) return;
                 self.activity.loader(false);
                 render(html);
-            }, function () {
+            }, function (error, exception) {
                 if (!alive) return;
                 self.activity.loader(false);
-                root.html('<div class="fl-message">Не удалось загрузить страницу фильма.</div>');
+                console.log('[FilmLord] detail request failed', error, exception);
+                var detail = error && (error.decode_error || error.message || error.status || error.decode_code);
+                var message = 'Не удалось загрузить страницу фильма.';
+                if (detail) message += ' Ошибка: ' + String(detail);
+                if (exception) message += ' (' + String(exception) + ')';
+                root.html('<div class="fl-message"></div>');
+                root.find('.fl-message').text(message);
             }, false, { dataType: 'text' });
             return scroll.render();
         };
@@ -536,7 +548,7 @@
         if (Lampa.Manifest) {
             Lampa.Manifest.plugins = {
                 type: 'video',
-                version: '0.2.5',
+                version: '0.2.6',
                 name: 'FilmLord',
                 description: 'Каталог фильмов, сериалов, мультфильмов и аниме с FilmLord',
                 component: LIST,
