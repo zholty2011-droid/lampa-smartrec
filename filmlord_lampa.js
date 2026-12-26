@@ -1,6 +1,6 @@
 /*
  * FilmLord for Lampa
- * Version: 0.2.3
+ * Version: 0.2.4
  * Catalog parser + FilmLord manifest + native playback for direct MP4/M3U8 only.
  */
 (function () {
@@ -442,22 +442,83 @@
         };
     }
 
-    function addMenuItem() {
-        var list = $('.menu .menu__list').eq(0);
-        if (!list.length || list.find('.fl-menu-item').length) return;
+    var flMenuButtonAdded = false;
+    var flMenuListenerAdded = false;
+
+    function openFilmLord() {
+        pushList('FilmLord', '/');
+    }
+
+    function addMenuItemTo(root) {
+        if (flMenuButtonAdded) return true;
+
+        var container = root && root.jquery ? root : $(root || document);
+        var list = container.find('.menu__list').eq(0);
+
+        if (!list.length) return false;
+
+        if (list.find('.fl-menu-item').length) {
+            flMenuButtonAdded = true;
+            return true;
+        }
 
         var item = $(
             '<li class="menu__item selector fl-menu-item">' +
-                '<div class="menu__ico"><img src="https://filmlord.tv/favicon.ico" style="width:1.6em;height:1.6em"></div>' +
+                '<div class="menu__ico"><svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="2"/><path d="M8 14.5c1.1-2.8 6.9-2.8 8 0M9 9.5h.01M15 9.5h.01" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></div>' +
                 '<div class="menu__text">FilmLord</div>' +
             '</li>'
         );
 
-        item.on('hover:enter', function () {
-            pushList('FilmLord', '/');
-        });
-
+        item.on('hover:enter', openFilmLord);
         list.append(item);
+        flMenuButtonAdded = true;
+        return true;
+    }
+
+    function addMenuItem() {
+        if (flMenuButtonAdded) return true;
+
+        // Штатный API Lampa: добавляет пункт в системное меню и правильно
+        // подключает обработчики навигации с пульта.
+        if (window.Lampa && Lampa.Menu && typeof Lampa.Menu.addButton === 'function') {
+            try {
+                var button = Lampa.Menu.addButton(
+                    '<svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="2"/><path d="M8 14.5c1.1-2.8 6.9-2.8 8 0M9 9.5h.01M15 9.5h.01" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
+                    'FilmLord',
+                    openFilmLord
+                );
+
+                if (button && button.addClass) button.addClass('fl-menu-item');
+                flMenuButtonAdded = Boolean(button);
+                if (flMenuButtonAdded) return true;
+            } catch (error) {
+                console.log('[FilmLord] Menu.addButton unavailable, using DOM fallback', error);
+            }
+        }
+
+        // Совместимость со старыми версиями Lampa.
+        if (addMenuItemTo($('.menu'))) return true;
+
+        return false;
+    }
+
+    function watchMenu() {
+        if (!flMenuListenerAdded && window.Lampa && Lampa.Listener && Lampa.Listener.follow) {
+            flMenuListenerAdded = true;
+            Lampa.Listener.follow('menu', function (event) {
+                if (event && event.type === 'start' && event.body) {
+                    addMenuItemTo(event.body);
+                }
+            });
+        }
+
+        // В некоторых сборках боковое меню создаётся после app-ready.
+        var attempts = 0;
+        var timer = setInterval(function () {
+            attempts++;
+            addMenuItem();
+            if (flMenuButtonAdded || attempts >= 20) clearInterval(timer);
+        }, 500);
     }
 
     function init() {
@@ -475,7 +536,7 @@
         if (Lampa.Manifest) {
             Lampa.Manifest.plugins = {
                 type: 'video',
-                version: '0.2.3',
+                version: '0.2.4',
                 name: 'FilmLord',
                 description: 'Каталог фильмов, сериалов, мультфильмов и аниме с FilmLord',
                 component: LIST,
@@ -496,9 +557,9 @@
             document.head.appendChild(style);
         }
 
+        watchMenu();
         addMenuItem();
-        setTimeout(addMenuItem, 1200);
-        console.log('[FilmLord] loaded 0.2.2');
+        console.log('[FilmLord] loaded 0.2.4');
     }
 
     function safeInit() {
